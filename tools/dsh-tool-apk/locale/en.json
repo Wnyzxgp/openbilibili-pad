@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "APK Inspector",
+    "description": "Static analysis for an installed Android APK: pull it once, search classes and strings across every dex, list dex classes, inspect one class with dexdump, optionally disassemble to smali with baksmali, and manage the local cache."
+  }
+}

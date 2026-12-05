@@ -1,0 +1,41 @@
+*.iml
+.gradle
+/local.properties
+/.idea/caches
+/.idea/libraries
+/.idea/modules.xml
+/.idea/workspace.xml
+/.idea/navEditor.xml
+/.idea/assetWizardSettings.xml
+.DS_Store
+/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+
+# 本地敏感数据（登录 Cookie、抓包/反编译产物），不要提交
+/tools/.secrets/
+/tmp/
+# 反编译临时产物（APK / dexdump 输出）
+tools/_tmp/
+
+# 分享用的安装包副本
+dist/
+
+# Gradle / IDE 生成物
+build/
+**/build/
+.kotlin/
+.idea/
+.claude/
+*.log
+hs_err_pid*.log
+
+# 验收截图（1GB+，仓库只保留 docs/preview 下压缩后的预览图）
+/docs/shots/
+
+# 签名与密钥
+*.jks
+*.keystore
+*.apk

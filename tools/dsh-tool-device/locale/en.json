@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Device Tools",
+    "description": "Control a connected Android device from chat: inspect the UI tree, view screenshots, tap, swipe, and send key events through adb."
+  }
+}

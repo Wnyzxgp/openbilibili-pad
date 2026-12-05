@@ -1,0 +1,3 @@
+- insert:
+    - id: tool-device
+      name: '@local/dsh-tool-device'

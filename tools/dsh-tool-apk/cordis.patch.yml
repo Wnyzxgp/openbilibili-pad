@@ -1,0 +1,3 @@
+- insert:
+    - id: tool-apk
+      name: '@local/dsh-tool-apk'

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "APK 分析工具",
+    "description": "对设备上已安装的 Android APK 做静态分析：拉取并缓存、跨 dex 搜类名与字符串、列出 dex 类、用 dexdump 只看目标类；本机有 baksmali 时还能看 smali，并管理本地缓存。"
+  }
+}
