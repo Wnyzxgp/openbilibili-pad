@@ -1,0 +1,29 @@
+{
+  "name": "@local/dsh-tool-apk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Static analysis tools for an installed Android APK: cached pull, dex class/string search, dex class listing, streaming dexdump slices, optional baksmali smali output, and cache management",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "lib/*.js",
+    "py/apkdex.py",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "license": "MIT"
+}

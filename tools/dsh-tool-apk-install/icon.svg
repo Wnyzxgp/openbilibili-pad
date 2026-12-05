@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="APK Installer">
+  <rect width="64" height="64" rx="14" fill="#1f2430"/>
+  <rect x="16" y="8" width="32" height="46" rx="6" fill="none" stroke="#7aa2f7" stroke-width="3"/>
+  <path d="M25 24l7-4 7 4v8l-7 4-7-4z" fill="none" stroke="#e0af68" stroke-width="2.2" stroke-linejoin="round"/>
+  <path d="M25 24l7 4 7-4M32 28v8" fill="none" stroke="#e0af68" stroke-width="1.8" opacity="0.85"/>
+  <path d="M32 38v10m0 0l-5-5m5 5l5-5" fill="none" stroke="#9ece6a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <application>
+        <!-- 仅 debug 包：adb broadcast 注入请求延迟/失败；release 不含此组件 -->
+        <receiver
+            android:name=".debug.DebugControlReceiver"
+            android:exported="true"
+            tools:ignore="ExportedReceiver">
+            <intent-filter>
+                <action android:name="com.openbili.pad.DEBUG" />
+            </intent-filter>
+        </receiver>
+    </application>
+
+</manifest>

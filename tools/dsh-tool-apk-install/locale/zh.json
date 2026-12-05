@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "APK 安装工具",
+    "description": "在已连接的 Android 设备上可靠安装 debug APK：pm install / adb install / 安装器 UI 三级回退，lastUpdateTime + versionCode 双重校验，附带结构化诊断与临时文件清理。"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "APK Installer",
+    "description": "Install debug APKs on the connected Android device with verified lastUpdateTime/versionCode checks, ranked fallback strategies, installer-UI assistance, diagnosis, and temp cleanup."
+  }
+}
