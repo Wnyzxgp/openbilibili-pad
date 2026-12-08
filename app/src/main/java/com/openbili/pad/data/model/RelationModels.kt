@@ -10,8 +10,8 @@ data class RelationUser(
     val attribute: Int = 0,
     /** 特别关注 */
     val special: Boolean = false,
-    /** 关注分组 id；null 表示接口没给（粉丝列表） */
-    val tagId: Long? = null,
+    /** 所在自定义分组 id；空列表表示只在默认分组；null 表示接口没给（粉丝列表） */
+    val tagIds: List<Long>? = null,
     val followTime: Long = 0,
     /** 认证说明；空串表示没有认证 */
     val official: String = "",

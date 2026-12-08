@@ -66,6 +66,24 @@ internal object RelationParsers {
         return result
     }
 
+    /** `x/relation/relations` 的 data 兼容两种：`{mid: {attribute}}` 或 `[{mid, attribute}]` */
+    fun viewerRelations(root: JsonObject): Map<Long, Int> {
+        val data = root.get("data") ?: return emptyMap()
+        val out = HashMap<Long, Int>()
+        if (data.isJsonObject) {
+            for ((key, value) in data.asJsonObject.entrySet()) {
+                val mid = key.toLongOrNull() ?: continue
+                out[mid] = value.asObjectOrNull()?.int("attribute") ?: 0
+            }
+        } else if (data.isJsonArray) {
+            for (element in data.asJsonArray) {
+                val item = element.asObjectOrNull() ?: continue
+                out[item.long("mid")] = item.int("attribute")
+            }
+        }
+        return out
+    }
+
     fun user(item: JsonObject): RelationUser {
         val official = item.obj("official_verify")
         val officialType = official?.int("type") ?: -1
@@ -77,7 +95,14 @@ internal object RelationParsers {
             sign = item.string("sign"),
             attribute = item.int("attribute"),
             special = item.int("special") == 1,
-            tagId = if (item.has("tag") && !item.get("tag").isJsonNull) item.long("tag") else null,
+            tagIds = when {
+                !item.has("tag") -> null
+                item.get("tag").isJsonNull -> emptyList()
+                item.get("tag").isJsonArray -> item.getAsJsonArray("tag").mapNotNull { element ->
+                    runCatching { element.asLong }.getOrNull()?.takeIf { it != 0L }
+                }
+                else -> listOfNotNull(item.long("tag").takeIf { it != 0L })
+            },
             followTime = item.long("follow_time"),
             official = officialDesc,
             vip = item.obj("vip")?.int("vipStatus") == 1,

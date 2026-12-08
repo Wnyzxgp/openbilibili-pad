@@ -62,7 +62,9 @@ import com.openbili.pad.data.model.toEntry
 import com.openbili.pad.data.model.toVideoCard
 import com.openbili.pad.data.network.BiliClient
 import com.openbili.pad.util.protoBytes
+import com.openbili.pad.util.runCatchingCancellable
 import com.openbili.pad.data.network.RiskControlException
+import com.openbili.pad.data.network.guardRisk
 import com.openbili.pad.data.network.WbiSigner
 import org.xmlpull.v1.XmlPullParser
 import java.io.ByteArrayInputStream
@@ -170,7 +172,7 @@ class BiliRepository(
         val url = "https://api.bilibili.com/x/web-interface/view?bvid=$bvid"
         val type = object : TypeToken<BiliResponse<ViewData>>() {}.type
         val response: BiliResponse<ViewData> = client.gson.fromJson(client.get(url), type)
-        guardRisk(response.code)
+        guardRisk(client, response.code)
         val data = response.data
         if (response.code != 0 || data == null) throw IOException(response.message ?: "视频信息获取失败")
         return data.toDetail()
@@ -181,7 +183,7 @@ class BiliRepository(
         val url = "https://api.bilibili.com/x/web-interface/archive/related?bvid=$bvid"
         val type = object : TypeToken<BiliResponse<List<FeedItem>>>() {}.type
         val response: BiliResponse<List<FeedItem>> = client.gson.fromJson(client.get(url), type)
-        guardRisk(response.code)
+        guardRisk(client, response.code)
         if (response.code != 0) throw IOException(response.message ?: "相关推荐获取失败")
         // 原生不会把当前视频/重复项塞进「相关推荐」
         return response.data.orEmpty()
@@ -203,7 +205,7 @@ class BiliRepository(
         val url = "https://api.bilibili.com/x/player/wbi/playurl?" + signer.sign(params)
         val type = object : TypeToken<BiliResponse<PlayUrlData>>() {}.type
         val response: BiliResponse<PlayUrlData> = client.gson.fromJson(client.get(url), type)
-        guardRisk(response.code)
+        guardRisk(client, response.code)
         val data = response.data
         if (response.code != 0 || data == null) throw IOException(response.message ?: "取流失败 ${response.code}")
 
@@ -500,7 +502,7 @@ class BiliRepository(
         val url = "https://api.bilibili.com/x/web-interface/wbi/search/type?" + signer.sign(params)
         val type = object : TypeToken<BiliResponse<SearchData>>() {}.type
         val response: BiliResponse<SearchData> = client.gson.fromJson(client.get(url), type)
-        guardRisk(response.code)
+        guardRisk(client, response.code)
         if (response.code != 0) throw IOException(response.message ?: "搜索失败 ${response.code}")
         return response.data?.result.orEmpty()
             .map { it.toVideoCard() }
@@ -520,7 +522,7 @@ class BiliRepository(
         val type = object : TypeToken<BiliResponse<com.openbili.pad.data.model.SearchMediaData>>() {}.type
         val response: BiliResponse<com.openbili.pad.data.model.SearchMediaData> =
             client.gson.fromJson(client.get(url), type)
-        guardRisk(response.code)
+        guardRisk(client, response.code)
         if (response.code != 0) throw IOException(response.message ?: "番剧搜索失败 ${response.code}")
         return response.data?.result.orEmpty()
             .map { it.toCard() }
@@ -540,7 +542,7 @@ class BiliRepository(
         val type = object : TypeToken<BiliResponse<com.openbili.pad.data.model.SearchUserData>>() {}.type
         val response: BiliResponse<com.openbili.pad.data.model.SearchUserData> =
             client.gson.fromJson(client.get(url), type)
-        guardRisk(response.code)
+        guardRisk(client, response.code)
         if (response.code != 0) throw IOException(response.message ?: "用户搜索失败 ${response.code}")
         return response.data?.result.orEmpty()
             .map { it.toCard() }
@@ -561,7 +563,7 @@ class BiliRepository(
             "?type=1&oid=$aid&pn=$page&ps=$pageSize&sort=$sortParam&nohot=0&plat=1"
         val type = object : TypeToken<BiliResponse<ReplyResponse>>() {}.type
         val response: BiliResponse<ReplyResponse> = client.gson.fromJson(client.get(url), type)
-        guardRisk(response.code)
+        guardRisk(client, response.code)
         if (response.code != 0) throw IOException(response.message ?: "评论获取失败 ${response.code}")
         val data = response.data
         val total = data?.page?.count ?: 0
@@ -578,7 +580,7 @@ class BiliRepository(
             "?type=1&oid=$aid&root=$root&pn=$page&ps=$pageSize"
         val type = object : TypeToken<BiliResponse<ReplyResponse>>() {}.type
         val response: BiliResponse<ReplyResponse> = client.gson.fromJson(client.get(url), type)
-        guardRisk(response.code)
+        guardRisk(client, response.code)
         if (response.code != 0) throw IOException(response.message ?: "回复获取失败 ${response.code}")
         val data = response.data
         return data?.replies.orEmpty().map { it.toComment() } to (data?.is_end == false)
@@ -608,7 +610,7 @@ class BiliRepository(
         val url = "https://api.bilibili.com/x/relation/stat?vmid=$mid"
         val type = object : TypeToken<BiliResponse<RelationStatData>>() {}.type
         val response: BiliResponse<RelationStatData> = client.gson.fromJson(client.get(url), type)
-        guardRisk(response.code)
+        guardRisk(client, response.code)
         val data = response.data ?: return 0L to 0L
         return data.following to data.follower
     }
@@ -819,7 +821,7 @@ class BiliRepository(
         page: Int = 1,
         pageSize: Int = 20,
         order: String = "pubdate",
-    ): List<SpaceVideo> = runCatching {
+    ): List<SpaceVideo> = runCatchingCancellable {
         spaceVideoPage(mid, page, pageSize, order).items
     }.getOrDefault(emptyList())
 
@@ -845,7 +847,7 @@ class BiliRepository(
         val root = runCatching { JsonParser.parseString(json).asJsonObject }.getOrNull()
             ?: throw java.io.IOException("投稿数据解析失败")
         val code = root.get("code")?.asInt ?: -1
-        guardRisk(code)
+        guardRisk(client, code)
         if (code != 0) {
             val message = root.get("message")?.asString.orEmpty()
             throw java.io.IOException(message.ifBlank { "请求失败 $code" })
@@ -878,7 +880,7 @@ class BiliRepository(
 
         val code = root.get("code")?.asInt ?: -1
         android.util.Log.i("BiliProfile", "history code=$code")
-        guardRisk(code)
+        guardRisk(client, code)
         if (code != 0) throw IOException(root.get("message")?.asString ?: "历史记录获取失败 $code")
 
         // 官方接口的 data 是数组；旧版本曾返回 {list: [...]}，两种都兼容
@@ -934,7 +936,7 @@ class BiliRepository(
         val root = runCatching { JsonParser.parseString(body).asJsonObject }.getOrNull()
             ?: return false
         val code = root.get("code")?.asInt ?: -1
-        guardRisk(code)
+        guardRisk(client, code)
         return code == 0
     }
 
@@ -945,7 +947,7 @@ class BiliRepository(
         val root = runCatching { JsonParser.parseString(body).asJsonObject }.getOrNull()
             ?: return false
         val code = root.get("code")?.asInt ?: -1
-        guardRisk(code)
+        guardRisk(client, code)
         return code == 0
     }
 
@@ -955,7 +957,7 @@ class BiliRepository(
         val type = object : TypeToken<BiliResponse<FavFolderData>>() {}.type
         val response: BiliResponse<FavFolderData> = client.gson.fromJson(client.get(url), type)
         android.util.Log.i("BiliProfile", "fav code=${response.code} size=${response.data?.list?.size}")
-        guardRisk(response.code)
+        guardRisk(client, response.code)
         if (response.code != 0) throw IOException(response.message ?: "收藏夹获取失败 ${response.code}")
         return response.data?.list.orEmpty().filter { it.title.isNotBlank() }
     }
@@ -972,7 +974,7 @@ class BiliRepository(
             type,
         )
         android.util.Log.i("BiliProfile", "bangumi code=${response.code} size=${response.data?.list?.size}")
-        guardRisk(response.code)
+        guardRisk(client, response.code)
         if (response.code != 0) throw IOException(response.message ?: "追番获取失败 ${response.code}")
         return response.data?.list.orEmpty().map { it.toEntry() }
     }
@@ -1033,7 +1035,7 @@ class BiliRepository(
             "?media_id=$mediaId&pn=$page&ps=$pageSize&platform=web"
         val type = object : TypeToken<BiliResponse<FavMediaData>>() {}.type
         val response: BiliResponse<FavMediaData> = client.gson.fromJson(client.get(url), type)
-        guardRisk(response.code)
+        guardRisk(client, response.code)
         if (response.code != 0) throw IOException(response.message ?: "收藏内容获取失败 ${response.code}")
         val items = response.data?.medias.orEmpty().mapNotNull { it.toVideoCard() }
         return FavPage(
@@ -1056,7 +1058,7 @@ class BiliRepository(
         val type = object : TypeToken<BiliResponse<LiveListData>>() {}.type
         val response: BiliResponse<LiveListData> =
             client.gson.fromJson(client.get(url, referer = LIVE_REFERER), type)
-        guardRisk(response.code)
+        guardRisk(client, response.code)
         if (response.code != 0) throw IOException(response.message ?: "直播列表获取失败 ${response.code}")
         return response.data?.recommend_room_list.orEmpty()
             .map { it.toRoom() }
@@ -1102,7 +1104,7 @@ class BiliRepository(
         val type = object : TypeToken<BiliResponse<LiveRoomInfoData>>() {}.type
         val response: BiliResponse<LiveRoomInfoData> =
             client.gson.fromJson(client.get(url, referer = LIVE_REFERER), type)
-        guardRisk(response.code)
+        guardRisk(client, response.code)
         if (response.code != 0) throw IOException(response.message ?: "直播间信息获取失败 ${response.code}")
         return response.data?.toInfo() ?: LiveRoomInfo("", "", "", "", "", 0, "", "")
     }
@@ -1193,7 +1195,7 @@ class BiliRepository(
         val type = object : TypeToken<BiliResponse<LivePlayData>>() {}.type
         val response: BiliResponse<LivePlayData> =
             client.gson.fromJson(client.get(url, referer = LIVE_REFERER), type)
-        guardRisk(response.code)
+        guardRisk(client, response.code)
         if (response.code != 0) throw IOException(response.message ?: "直播取流失败 ${response.code}")
 
         val streams = response.data?.playurl_info?.playurl?.stream.orEmpty()
@@ -1357,7 +1359,7 @@ class BiliRepository(
         val json = client.get("https://api.bilibili.com/x/web-interface/archive/coins?aid=$aid")
         val root = JsonParser.parseString(json).asJsonObject
         val code = root.get("code")?.asInt ?: -1
-        guardRisk(code)
+        guardRisk(client, code)
         if (code != 0) {
             throw java.io.IOException(root.get("message")?.asString ?: "投币状态获取失败 $code")
         }
@@ -1712,7 +1714,7 @@ class BiliRepository(
         }.getOrNull() ?: return emptyList<DynamicItem>() to false
         val root = runCatching { JsonParser.parseString(json).asJsonObject }.getOrNull()
             ?: return emptyList<DynamicItem>() to false
-        guardRisk(root.get("code")?.asInt ?: -1)
+        guardRisk(client, root.get("code")?.asInt ?: -1)
         if (root.get("code")?.asInt != 0) {
             throw IOException(root.get("message")?.asString ?: "动态加载失败")
         }
@@ -1924,7 +1926,7 @@ class BiliRepository(
         )
         val root = runCatching { JsonParser.parseString(raw).asJsonObject }.getOrNull()
             ?: throw IOException("弹幕发送失败")
-        guardRisk(root.get("code")?.asInt ?: -1)
+        guardRisk(client, root.get("code")?.asInt ?: -1)
         val code = root.get("code")?.asInt ?: -1
         if (code != 0) {
             throw IOException(root.get("message")?.asString ?: "弹幕发送失败（$code）")
@@ -2125,18 +2127,11 @@ class BiliRepository(
 
     // ---------------------------------------------------------------- utils
 
-    private fun guardRisk(code: Int) {
-        if (code == -101) throw IOException("登录已失效，请重新扫码登录")
-        if (code == -352 || code == -412) {
-            client.coolDown(BiliClient.RISK_COOLDOWN_MS)
-            throw RiskControlException("请求过于频繁，已自动暂停 30 秒，请稍后再试")
-        }
-    }
 
     private suspend fun requestFeed(url: String): List<VideoCard> {
         val type = object : TypeToken<BiliResponse<FeedData>>() {}.type
         val response: BiliResponse<FeedData> = client.gson.fromJson(client.get(url), type)
-        guardRisk(response.code)
+        guardRisk(client, response.code)
         if (response.code != 0) throw IOException(response.message ?: "接口错误 ${response.code}")
         return response.data?.entries.orEmpty()
             .map { it.toVideoCard() }
@@ -2327,7 +2322,7 @@ class BiliRepository(
         val raw = client.postJson(url, body, referer = "https://t.bilibili.com/")
         val root = runCatching { JsonParser.parseString(raw).asJsonObject }.getOrNull()
             ?: throw IOException("动态点赞失败")
-        guardRisk(root.get("code")?.asInt ?: -1)
+        guardRisk(client, root.get("code")?.asInt ?: -1)
         val code = root.get("code")?.asInt ?: -1
         if (code != 0) {
             throw IOException(root.get("message")?.asString ?: "动态点赞失败（$code）")

@@ -45,6 +45,39 @@ class RelationParserTest {
     }
 
     @Test
+    fun `page parses tag as array null or missing`() {
+        val page = RelationParsers.page(
+            obj(
+                """
+                {"data":{"list":[
+                  {"mid":1,"uname":"甲","tag":[12,34]},
+                  {"mid":2,"uname":"乙","tag":null},
+                  {"mid":3,"uname":"丙"}
+                ]}}
+                """.trimIndent(),
+            ),
+        )
+        assertEquals(listOf(12L, 34L), page.items[0].tagIds)
+        assertEquals(emptyList<Long>(), page.items[1].tagIds)
+        assertNull(page.items[2].tagIds)
+    }
+
+    @Test
+    fun `viewer relations accepts object array and missing data`() {
+        val objectShape = RelationParsers.viewerRelations(
+            obj("""{"data":{"1":{"attribute":2},"2":{"attribute":6}}}"""),
+        )
+        assertEquals(mapOf(1L to 2, 2L to 6), objectShape)
+
+        val arrayShape = RelationParsers.viewerRelations(
+            obj("""{"data":[{"mid":3,"attribute":0},{"mid":4,"attribute":128}]}"""),
+        )
+        assertEquals(mapOf(3L to 0, 4L to 128), arrayShape)
+
+        assertTrue(RelationParsers.viewerRelations(obj("""{"code":0}""")).isEmpty())
+    }
+
+    @Test
     fun `groups parse tagid name count`() {
         val groups = RelationParsers.groups(
             obj("""{"data":[{"tagid":-10,"name":"特别关注","count":3},{"tagid":157,"name":"故事","count":5}]}"""),

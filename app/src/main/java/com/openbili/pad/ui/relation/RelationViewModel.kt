@@ -37,8 +37,15 @@ data class RelationListState(
     val limitAt: Int? = null,
 )
 
-data class RelationUiState(
-    val tab: RelationTab,
+/** 设置分组对话框：selected 只含自定义分组，空集表示仅默认分组 */
+data class GroupPickerState(
+    val user: RelationUser,
+    val selected: Set<Long> = emptySet(),
+    val loading: Boolean = true,
+    val busy: Boolean = false,
+)
+
+data class RelationUiState(    val tab: RelationTab,
     val followings: RelationListState = RelationListState(),
     val fans: RelationListState = RelationListState(),
     val groups: List<RelationGroup> = emptyList(),
@@ -56,6 +63,18 @@ data class RelationUiState(
     val toast: String? = null,
     /** P8 分组写操作进行中：新建 / 重命名 / 删除 */
     val groupBusy: Boolean = false,
+    /** 分组接口首次加载失败 */
+    val groupsError: String? = null,
+    /** 他人列表：当前登录用户与列表里各用户的关系；自己的列表不用 */
+    val viewerRelation: Map<Long, Int> = emptyMap(),
+    /** 当前登录用户 mid；列表中出现自己时不显示按钮 */
+    val viewerMid: Long = 0L,
+    /** 自己的特别关注 mid 集合；只在关注页用于切换菜单文案 */
+    val specialMids: Set<Long> = emptySet(),
+    /** 正在切换特别关注的 mid */
+    val specialBusy: Long? = null,
+    /** 正在编辑某人的分组 */
+    val groupPicker: GroupPickerState? = null,
 ) {
     val searching: Boolean get() = query.isNotBlank()
     val isFansTab: Boolean get() = tab == RelationTab.FANS
@@ -71,13 +90,14 @@ class RelationViewModel(
     private val mid: Long,
     private val type: String,
     private val isSelf: Boolean,
+    private val viewerMid: Long,
     private val repository: BiliRepository,
 ) : ViewModel() {
 
     private val api = repository.relationApi
 
     private val _state = MutableStateFlow(
-        RelationUiState(tab = RelationTab.fromType(type)),
+        RelationUiState(tab = RelationTab.fromType(type), viewerMid = viewerMid),
     )
     val state: StateFlow<RelationUiState> = _state.asStateFlow()
 
@@ -91,14 +111,22 @@ class RelationViewModel(
 
     /** groups 接口只在进入自己的关注页时请求一次，失败也不反复重试 */
     private var groupsRequested = false
+    private val pendingOps = mutableListOf<PendingGroupOp>()
+
+    /** 确定关注了我的人：自己列表里属性 6 的用户 + 粉丝页整页 */
+    private val knownFans = HashSet<Long>()
 
     /** x/relation/whispers 第一页；选中「悄悄关注」时直接复用，省一次请求 */
     private var whisperFirstPage: RelationPage? = null
+
+    /** 特别关注列表只拉一次 */
+    private var specialRequested = false
 
     init {
         val initialTab = RelationTab.fromType(type)
         loadList(initialTab, reset = true)
         if (isSelf && initialTab == RelationTab.FOLLOWINGS) loadGroups()
+        if (isSelf) loadSpecial()
     }
 
     // ---------------------------------------------------------------- tab / 分组
@@ -189,6 +217,7 @@ class RelationViewModel(
                 _state.value = _state.value.copy(
                     groups = _state.value.groups + RelationGroup(tagId, trimmed, 0),
                 )
+                pendingOps += PendingGroupOp.Create(tagId, trimmed)
                 refreshGroups()
             }
         }
@@ -210,6 +239,7 @@ class RelationViewModel(
                         if (it.tagId == tagId) it.copy(name = trimmed) else it
                     },
                 )
+                pendingOps += PendingGroupOp.Rename(tagId, trimmed)
                 refreshGroups()
             }
         }
@@ -231,46 +261,71 @@ class RelationViewModel(
                 if (_state.value.selectedGroup.tagId == tagId) {
                     selectGroup(RelationGroupSelection())
                 }
+                pendingOps += PendingGroupOp.Delete(tagId)
                 refreshGroups()
             }
         }
     }
 
-    /** 写操作成功后静默重拉分组数量，以服务端为准 */
-    private fun refreshGroups() {
+    /** 写操作成功后静默重拉分组数量，以服务端为准；未确认的乐观变更最多再重拉一次 */
+    private fun refreshGroups(attempt: Int = 0) {
         // tags 接口有缓存延迟：立刻重拉会拿到旧列表，把本地乐观变更覆盖回去
         viewModelScope.launch {
-            delay(1500)
+            delay(if (attempt == 0) 1500 else 3000)
             groupsRequested = false
-            loadGroups()
+            loadGroups(onLoaded = { stillPending ->
+                if (stillPending && attempt == 0) refreshGroups(1)
+            })
         }
     }
 
-    private fun loadGroups() {        if (!isSelf || groupsRequested) return
+    fun retryGroups() {
+        if (!isSelf || _state.value.groupsLoading) return
+        groupsRequested = false
+        _state.value = _state.value.copy(groupsError = null)
+        loadGroups()
+    }
+
+    private fun loadGroups(onLoaded: (Boolean) -> Unit = {}) {
+        if (!isSelf || groupsRequested) return
         groupsRequested = true
         val token = groupsGate.next()
-        _state.value = _state.value.copy(groupsLoading = true)
+        _state.value = _state.value.copy(groupsLoading = true, groupsError = null)
         viewModelScope.launch {
             val groupsResult = runCatchingCancellable { api.groups() }
             if (!groupsGate.isCurrent(token)) return@launch
             val whisperResult = runCatchingCancellable { api.whispers(1, GROUP_PAGE_SIZE) }
             if (!groupsGate.isCurrent(token)) return@launch
 
-            val groups = groupsResult.getOrNull()
+            val serverGroups = groupsResult.getOrNull()
+            val (mergedGroups, stillPending) = if (serverGroups == null) {
+                _state.value.groups to pendingOps.toList()
+            } else {
+                applyPending(serverGroups, pendingOps.toList())
+            }
+            if (serverGroups != null) {
+                pendingOps.clear()
+                pendingOps += stillPending
+            }
             val whisper = whisperResult.getOrNull()
             val whisperCount = whisper?.let { maxOf(it.total, it.items.size.toLong()) } ?: 0L
             whisperFirstPage = whisper?.takeIf { it.items.isNotEmpty() }
             _state.value = _state.value.copy(
-                groups = groups ?: _state.value.groups,
+                groups = mergedGroups,
                 groupsLoading = false,
-                groupsLoaded = groups != null,
+                groupsLoaded = serverGroups != null,
                 // 接口不可用（或没有悄悄关注）时隐藏入口，避免出现永远为空的分组
                 whisperAvailable = whisper != null && whisperCount > 0,
                 whisperCount = whisperCount,
             )
             groupsResult.exceptionOrNull()?.let { error ->
-                toast(Errors.friendly(error))
+                groupsRequested = false
+                _state.value = _state.value.copy(
+                    groupsLoading = false,
+                    groupsError = Errors.friendly(error),
+                )
             }
+            if (serverGroups != null) onLoaded(stillPending.isNotEmpty())
         }
     }
 
@@ -307,6 +362,15 @@ class RelationViewModel(
             result.fold(
                 onSuccess = { page ->
                     updateList(tab) { list -> mergePage(list, page, pageNo, pageSize, reset) }
+                    if (tab == RelationTab.FANS) {
+                        if (isSelf) knownFans += page.items.map { it.mid }
+                        if (isSelf && _state.value.searchLocal && _state.value.query.isNotBlank()) {
+                            refilterFans()
+                        }
+                    } else {
+                        page.items.filter { it.attribute == 6 }.forEach { knownFans += it.mid }
+                    }
+                    fetchViewerRelations(page.items)
                 },
                 onFailure = { error -> failList(tab, error) },
             )
@@ -356,20 +420,14 @@ class RelationViewModel(
                         Errors.friendly(error)
                     }
                     val retryable = code == null || isPrivacyRetryable(code)
-                    val hadItems = _state.value.groupList.items.isNotEmpty()
                     _state.value = _state.value.copy(
-                        groupList = if (!hadItems) {
-                            _state.value.groupList.copy(
-                                loading = false,
-                                loadingMore = false,
-                                error = message,
-                                errorRetryable = retryable,
-                            )
-                        } else {
-                            _state.value.groupList.copy(loading = false, loadingMore = false)
-                        },
+                        groupList = _state.value.groupList.copy(
+                            loading = false,
+                            loadingMore = false,
+                            error = message,
+                            errorRetryable = retryable,
+                        ),
                     )
-                    if (hadItems) toast(message)
                 },
             )
         }
@@ -381,7 +439,7 @@ class RelationViewModel(
         if (s.searching) {
             if (!isSelf || s.tab != RelationTab.FOLLOWINGS || s.searchLocal) return
             val list = s.search
-            if (list.loading || list.loadingMore || list.listEnd || list.page == 0) return
+            if (!canLoadMore(list)) return
             val token = searchGate.next()
             searchJob?.cancel()
             searchJob = viewModelScope.launch {
@@ -397,7 +455,7 @@ class RelationViewModel(
             s.tab == RelationTab.FANS -> s.fans
             else -> s.followings
         }
-        if (list.loading || list.loadingMore || list.listEnd || list.page == 0) return
+        if (!canLoadMore(list)) return
         if (grouped) {
             loadGroupPage(s.selectedGroup, list.page + 1, reset = false)
         } else {
@@ -424,6 +482,19 @@ class RelationViewModel(
         } else {
             loadList(s.tab, reset = true)
         }
+    }
+
+    /** 底部「重试」：只清掉当前列表的错误再拉下一页，不回到第一页 */
+    fun retryMore() {
+        val s = _state.value
+        val grouped = isSelf && s.tab == RelationTab.FOLLOWINGS &&
+            s.selectedGroup.filter != RelationGroupFilter.ALL
+        when {
+            s.searching -> _state.value = s.copy(search = s.search.copy(error = null))
+            grouped -> _state.value = s.copy(groupList = s.groupList.copy(error = null))
+            else -> updateList(s.tab) { it.copy(error = null) }
+        }
+        loadMore()
     }
 
     // ---------------------------------------------------------------- 搜索
@@ -507,31 +578,26 @@ class RelationViewModel(
                     Errors.friendly(error)
                 }
                 val retryable = code == null || isPrivacyRetryable(code)
-                val hadItems = _state.value.search.items.isNotEmpty()
                 _state.value = _state.value.copy(
-                    search = if (!hadItems) {
-                        _state.value.search.copy(
-                            loading = false,
-                            loadingMore = false,
-                            error = message,
-                            errorRetryable = retryable,
-                        )
-                    } else {
-                        _state.value.search.copy(loading = false, loadingMore = false)
-                    },
+                    search = _state.value.search.copy(
+                        loading = false,
+                        loadingMore = false,
+                        error = message,
+                        errorRetryable = retryable,
+                    ),
                 )
-                if (hadItems) toast(message)
             },
         )
     }
 
     // ---------------------------------------------------------------- 关注 / 取消关注
 
-    /** 回关 / 关注：先乐观更新，失败回滚 */
-    fun follow(targetMid: Long, fromFans: Boolean) {
+    /** 关注：先乐观更新，失败回滚。互粉用户取关后再关注仍显示「互相关注」 */
+    fun follow(targetMid: Long) {
         if (targetMid <= 0 || targetMid in _state.value.busyMids) return
         val previousAttribute = attributeOf(targetMid)
-        val nextAttribute = if (fromFans) 6 else 2
+        val nextAttribute = attributeAfterFollow(targetMid in knownFans || previousAttribute == 6)
+        if (nextAttribute == 6) knownFans += targetMid
         setBusy(targetMid, true)
         applyAttribute(targetMid, nextAttribute)
         viewModelScope.launch {
@@ -562,6 +628,96 @@ class RelationViewModel(
         }
     }
 
+    /**
+     * 自己的关注页：点到某个 UP 的「取消关注」菜单时，尝试设置/取消特别关注。
+     */
+    fun toggleSpecial(targetMid: Long) {
+        if (!isSelf || targetMid <= 0 || _state.value.specialBusy != null) return
+        val wasSpecial = targetMid in _state.value.specialMids
+        val next = !wasSpecial
+        _state.value = _state.value.copy(
+            specialBusy = targetMid,
+            specialMids = if (next) _state.value.specialMids + targetMid else _state.value.specialMids - targetMid,
+        )
+        viewModelScope.launch {
+            val result = runCatchingCancellable { api.setSpecial(targetMid, next) }
+            result.onFailure { error ->
+                _state.value = _state.value.copy(
+                    specialMids = if (wasSpecial) {
+                        _state.value.specialMids + targetMid
+                    } else {
+                        _state.value.specialMids - targetMid
+                    },
+                    specialBusy = null,
+                    toast = "设置特别关注失败：${Errors.friendly(error)}",
+                )
+            }.onSuccess {
+                _state.value = _state.value.copy(
+                    specialBusy = null,
+                    toast = if (next) "已设为特别关注" else "已取消特别关注",
+                )
+            }
+        }
+    }
+
+    private fun loadSpecial() {
+        if (specialRequested) return
+        specialRequested = true
+        viewModelScope.launch {
+            runCatchingCancellable { api.specialMids() }
+                .onSuccess { mids -> _state.value = _state.value.copy(specialMids = mids) }
+                .onFailure { specialRequested = false }
+        }
+    }
+
+    /** 自己的关注页：打开「设置分组」，预选该 UP 当前所在的自定义分组 */
+    fun openGroupPicker(user: RelationUser) {
+        if (!isSelf) return
+        _state.value = _state.value.copy(groupPicker = GroupPickerState(user = user, loading = true))
+        viewModelScope.launch {
+            val result = runCatchingCancellable { api.userTags(user.mid) }
+            val picker = _state.value.groupPicker ?: return@launch
+            if (picker.user.mid != user.mid) return@launch
+            result.onSuccess { tags ->
+                _state.value = _state.value.copy(
+                    groupPicker = picker.copy(
+                        selected = tags.keys.filter { it > 0 }.toSet(),
+                        loading = false,
+                    ),
+                )
+            }.onFailure { error ->
+                _state.value = _state.value.copy(
+                    groupPicker = null,
+                    toast = "读取分组失败：${Errors.friendly(error)}",
+                )
+            }
+        }
+    }
+
+    fun dismissGroupPicker() {
+        if (_state.value.groupPicker?.busy == true) return
+        _state.value = _state.value.copy(groupPicker = null)
+    }
+
+    fun saveGroupPicker(selected: Set<Long>) {
+        val picker = _state.value.groupPicker ?: return
+        if (picker.busy) return
+        _state.value = _state.value.copy(groupPicker = picker.copy(busy = true))
+        viewModelScope.launch {
+            val result = runCatchingCancellable { api.setUserGroups(picker.user.mid, selected.toList()) }
+            result.onSuccess {
+                _state.value = _state.value.copy(groupPicker = null, toast = "分组已更新")
+                groupsRequested = false
+                loadGroups()
+            }.onFailure { error ->
+                _state.value = _state.value.copy(
+                    groupPicker = _state.value.groupPicker?.copy(busy = false),
+                    toast = "设置分组失败：${Errors.friendly(error)}",
+                )
+            }
+        }
+    }
+
     fun consumeToast() {
         if (_state.value.toast != null) _state.value = _state.value.copy(toast = null)
     }
@@ -584,27 +740,24 @@ class RelationViewModel(
             Errors.friendly(error)
         }
         val retryable = code == null || isPrivacyRetryable(code)
-        val hadItems = (if (tab == RelationTab.FOLLOWINGS) {
-            _state.value.followings
-        } else {
-            _state.value.fans
-        }).items.isNotEmpty()
         updateList(tab) { list ->
-            if (list.items.isEmpty()) {
-                list.copy(
-                    loading = false,
-                    loadingMore = false,
-                    error = message,
-                    errorRetryable = retryable,
-                )
-            } else {
-                list.copy(loading = false, loadingMore = false)
-            }
+            list.copy(
+                loading = false,
+                loadingMore = false,
+                error = message,
+                errorRetryable = retryable,
+            )
         }
-        if (hadItems) toast(message)
     }
 
     private fun applyAttribute(targetMid: Long, attribute: Int) {
+        if (!isSelf) {
+            // 他人列表：只改「我」与对方的关系，不动列表主人维护的 attribute
+            _state.value = _state.value.copy(
+                viewerRelation = _state.value.viewerRelation + (targetMid to attribute),
+            )
+            return
+        }
         val s = _state.value
         _state.value = s.copy(
             followings = s.followings.copy(items = s.followings.items.withAttribute(targetMid, attribute)),
@@ -615,11 +768,45 @@ class RelationViewModel(
     }
 
     private fun attributeOf(targetMid: Long): Int {
+        if (!isSelf) return _state.value.viewerRelation[targetMid] ?: 0
         val s = _state.value
         return sequenceOf(s.followings.items, s.fans.items, s.groupList.items, s.search.items)
             .flatten()
             .firstOrNull { it.mid == targetMid }
             ?.attribute ?: 0
+    }
+
+    /** 他人列表：批量查当前登录用户与这一页用户的关系；查不到记 -1，避免反复请求 */
+    private fun fetchViewerRelations(users: List<RelationUser>) {
+        if (isSelf || viewerMid <= 0) return
+        val known = _state.value.viewerRelation.keys
+        val fids = users.map { it.mid }.filter { it > 0 && it !in known }
+        if (fids.isEmpty()) return
+        viewModelScope.launch {
+            val map = api.viewerRelations(fids)
+            // relations 只返回有关联的 mid；缺失表示未关注（0），不能当作未知隐藏按钮
+            val filled = fids.associateWith { map[it] ?: 0 }
+            _state.value = _state.value.copy(
+                viewerRelation = _state.value.viewerRelation + filled,
+            )
+        }
+    }
+
+    /** 粉丝本地搜索：加载更多粉丝后按当前关键词重新过滤 */
+    private fun refilterFans() {
+        val s = _state.value
+        val trimmed = s.query.trim()
+        if (trimmed.isBlank()) return
+        val filtered = s.fans.items.filter { it.name.contains(trimmed, ignoreCase = true) }
+        _state.value = s.copy(
+            searchLocal = true,
+            search = RelationListState(
+                items = filtered,
+                total = filtered.size.toLong(),
+                page = 1,
+                listEnd = true,
+            ),
+        )
     }
 
     private fun setBusy(targetMid: Long, busy: Boolean) {
@@ -642,7 +829,13 @@ class RelationViewModel(
         fun factory(mid: Long, type: String, isSelf: Boolean): ViewModelProvider.Factory =
             viewModelFactory {
                 initializer {
-                    RelationViewModel(mid, type, isSelf, AppContainer.repository)
+                    RelationViewModel(
+                        mid = mid,
+                        type = type,
+                        isSelf = isSelf,
+                        viewerMid = AppContainer.authRepository.account.value?.mid ?: 0L,
+                        repository = AppContainer.repository,
+                    )
                 }
             }
     }

@@ -82,7 +82,7 @@ class ProfileViewModel(private val repository: BiliRepository) : ViewModel() {
     /** 投稿分页；[reset] 为 true 时从第一页重新拉，旧请求会被令牌作废 */
     fun loadPosts(reset: Boolean = false) {
         val mid = AppContainer.authRepository.account.value?.mid ?: return
-        if (_state.value.postsLoading && !reset) return
+        if (!reset && (_state.value.postsLoading || _state.value.postsEnd)) return
         postsJob?.cancel()
         val token = postsGate.next()
         val order = _state.value.postsOrder

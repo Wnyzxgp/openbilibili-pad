@@ -137,7 +137,7 @@ fun SetGroupsDialog(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    selected = if (checked) selected - group.tagId else selected + group.tagId
+                                    selected = toggleGroupSelection(selected, group.tagId)
                                 }
                                 .padding(vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -145,7 +145,11 @@ fun SetGroupsDialog(
                             Checkbox(
                                 checked = checked,
                                 onCheckedChange = { on ->
-                                    selected = if (on) selected + group.tagId else selected - group.tagId
+                                    selected = if (on) {
+                                        toggleGroupSelection(selected, group.tagId)
+                                    } else {
+                                        selected - group.tagId
+                                    }
                                 },
                                 colors = CheckboxDefaults.colors(checkedColor = palette.pink),
                             )
@@ -166,7 +170,7 @@ fun SetGroupsDialog(
         },
         confirmButton = {
             TextButton(onClick = {
-                onConfirm(RelationGroupRules.normalizeSelection(selected).toSet())
+                onConfirm(selected)
                 onDismiss()
             }) { Text("保存", color = palette.pink) }
         },

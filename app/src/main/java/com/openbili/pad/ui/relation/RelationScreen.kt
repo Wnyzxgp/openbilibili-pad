@@ -1,8 +1,10 @@
 package com.openbili.pad.ui.relation
 
 import android.widget.Toast
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -49,6 +51,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -155,6 +159,34 @@ fun RelationScreen(
                     .background(palette.divider),
             )
 
+            val groupsError = state.groupsError
+            if (isSelf && groupsError != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(palette.surfaceAlt)
+                        .padding(horizontal = 24.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = groupsError,
+                        fontSize = 12.sp,
+                        color = palette.textSecondary,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                    )
+                    Text(
+                        text = "重试",
+                        fontSize = 12.sp,
+                        color = palette.pink,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(onClick = viewModel::retryGroups)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
             RelationBody(
                 state = state,
                 isSelf = isSelf,
@@ -166,11 +198,14 @@ fun RelationScreen(
                 onGroupAction = { groupActionTarget = it },
                 groupBusy = state.groupBusy,
                 onRetry = viewModel::retry,
+                onRetryMore = viewModel::retryMore,
                 onLoadMore = viewModel::loadMore,
                 onFollow = { targetMid ->
-                    viewModel.follow(targetMid, fromFans = state.tab == RelationTab.FANS)
+                    viewModel.follow(targetMid)
                 },
                 onUnfollowClick = { pendingUnfollow = it },
+                onToggleSpecial = { viewModel.toggleSpecial(it) },
+                onSetGroups = { viewModel.openGroupPicker(it) },
                 onOpenSpace = onOpenSpace,
             )
         }
@@ -182,6 +217,15 @@ fun RelationScreen(
                 confirmText = "取消关注",
                 onConfirm = { viewModel.unfollow(target.mid) },
                 onDismiss = { pendingUnfollow = null },
+            )
+        }
+
+        state.groupPicker?.takeIf { !it.loading }?.let { picker ->
+            SetGroupsDialog(
+                groups = state.groups.filter { it.tagId != -10L },
+                initial = picker.selected,
+                onDismiss = viewModel::dismissGroupPicker,
+                onConfirm = { viewModel.saveGroupPicker(it) },
             )
         }
 
@@ -401,9 +445,12 @@ private fun RelationBody(
     onGroupAction: (RelationGroup) -> Unit,
     groupBusy: Boolean,
     onRetry: () -> Unit,
+    onRetryMore: () -> Unit,
     onLoadMore: () -> Unit,
     onFollow: (Long) -> Unit,
     onUnfollowClick: (RelationUser) -> Unit,
+    onToggleSpecial: (Long) -> Unit,
+    onSetGroups: (RelationUser) -> Unit,
     onOpenSpace: (Long, String) -> Unit,
 ) {
     val palette = LocalBiliPalette.current
@@ -503,8 +550,11 @@ private fun RelationBody(
                         emptyText = emptyText,
                         modifier = Modifier.weight(1f),
                         onRetry = onRetry,
+                        onRetryMore = onRetryMore,
                         onFollow = onFollow,
                         onUnfollowClick = onUnfollowClick,
+                        onToggleSpecial = onToggleSpecial,
+                        onSetGroups = onSetGroups,
                         onOpenSpace = onOpenSpace,
                     )
                 }
@@ -517,6 +567,8 @@ private fun RelationBody(
                         selected = state.selectedGroup,
                         onSelect = onSelectGroup,
                         onCreateGroup = onCreateGroup,
+                        onGroupAction = onGroupAction,
+                        groupBusy = groupBusy,
                     )
                     Box(
                         Modifier
@@ -534,8 +586,11 @@ private fun RelationBody(
                         emptyText = emptyText,
                         modifier = Modifier.weight(1f),
                         onRetry = onRetry,
+                        onRetryMore = onRetryMore,
                         onFollow = onFollow,
                         onUnfollowClick = onUnfollowClick,
+                        onToggleSpecial = onToggleSpecial,
+                        onSetGroups = onSetGroups,
                         onOpenSpace = onOpenSpace,
                     )
                 }
@@ -552,8 +607,11 @@ private fun RelationBody(
                     emptyText = emptyText,
                     modifier = Modifier.fillMaxSize(),
                     onRetry = onRetry,
+                    onRetryMore = onRetryMore,
                     onFollow = onFollow,
                     onUnfollowClick = onUnfollowClick,
+                    onToggleSpecial = onToggleSpecial,
+                    onSetGroups = onSetGroups,
                     onOpenSpace = onOpenSpace,
                 )
             }
@@ -673,12 +731,15 @@ private fun GroupSidebarRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun GroupChips(
     entries: List<RelationGroupEntry>,
     selected: RelationGroupSelection,
     onSelect: (RelationGroupSelection) -> Unit,
     onCreateGroup: () -> Unit,
+    onGroupAction: (RelationGroup) -> Unit,
+    groupBusy: Boolean,
 ) {
     val palette = LocalBiliPalette.current
     LazyRow(
@@ -691,27 +752,73 @@ private fun GroupChips(
     ) {
         items(entries) { entry ->
             val active = entry.selection == selected
-            Text(
-                text = entry.name,
-                fontSize = 12.sp,
-                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (active) palette.pink else palette.textPrimary,
-                maxLines = 1,
+            val custom = entry.selection.filter == RelationGroupFilter.TAG && entry.selection.tagId > 0
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
                     .background(if (active) palette.pink.copy(alpha = 0.12f) else palette.surfaceAlt)
-                    .clickable { onSelect(entry.selection) }
+                    .combinedClickable(
+                        onClick = { onSelect(entry.selection) },
+                        onLongClick = if (custom) {
+                            {
+                                onGroupAction(
+                                    RelationGroup(
+                                        tagId = entry.selection.tagId,
+                                        name = entry.name,
+                                        count = entry.count.toInt(),
+                                    ),
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                    )
+                    .semantics {
+                        contentDescription = buildString {
+                            append(entry.name)
+                            append("，")
+                            append(entry.count)
+                            append(" 人")
+                            if (custom) append("，长按管理")
+                        }
+                    }
                     .padding(horizontal = 14.dp, vertical = 7.dp),
-            )
+            ) {
+                Text(
+                    text = entry.name,
+                    fontSize = 12.sp,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (active) palette.pink else palette.textPrimary,
+                    maxLines = 1,
+                )
+                if (active && custom) {
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "⋯",
+                        fontSize = 12.sp,
+                        color = palette.pink,
+                        modifier = Modifier.clickable {
+                            onGroupAction(
+                                RelationGroup(
+                                    tagId = entry.selection.tagId,
+                                    name = entry.name,
+                                    count = entry.count.toInt(),
+                                ),
+                            )
+                        },
+                    )
+                }
+            }
         }
         item(key = "group-create") {
             Text(
-                text = "＋ 新建",
+                text = if (groupBusy) "处理中…" else "＋ 新建",
                 fontSize = 12.sp,
-                color = palette.pink,
+                color = if (groupBusy) palette.textSecondary else palette.pink,
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
-                    .clickable(onClick = onCreateGroup)
+                    .clickable(enabled = !groupBusy, onClick = onCreateGroup)
                     .padding(horizontal = 14.dp, vertical = 7.dp),
             )
         }
@@ -729,8 +836,11 @@ private fun RelationListArea(
     emptyText: String,
     modifier: Modifier = Modifier,
     onRetry: () -> Unit,
+    onRetryMore: () -> Unit,
     onFollow: (Long) -> Unit,
     onUnfollowClick: (RelationUser) -> Unit,
+    onToggleSpecial: (Long) -> Unit,
+    onSetGroups: (RelationUser) -> Unit,
     onOpenSpace: (Long, String) -> Unit,
 ) {
     val palette = LocalBiliPalette.current
@@ -759,15 +869,23 @@ private fun RelationListArea(
         }
         RelationList(
             list = list,
+            isSelf = isSelf,
             isFansPage = isFansPage,
+            viewerMid = state.viewerMid,
+            viewerRelation = state.viewerRelation,
             busyMids = state.busyMids,
+            specialMids = state.specialMids,
+            specialBusy = state.specialBusy,
             scroll = scroll,
             scopeHint = scopeHint,
             emptyText = emptyText,
             modifier = Modifier.weight(1f).fillMaxWidth(),
             onRetry = onRetry,
+            onRetryMore = onRetryMore,
             onFollow = onFollow,
             onUnfollowClick = onUnfollowClick,
+            onToggleSpecial = onToggleSpecial,
+            onSetGroups = onSetGroups,
             onOpenSpace = onOpenSpace,
         )
     }
@@ -776,15 +894,23 @@ private fun RelationListArea(
 @Composable
 private fun RelationList(
     list: RelationListState,
+    isSelf: Boolean,
     isFansPage: Boolean,
+    viewerMid: Long,
+    viewerRelation: Map<Long, Int>,
     busyMids: Set<Long>,
+    specialMids: Set<Long>,
+    specialBusy: Long?,
     scroll: LazyListState,
     scopeHint: String?,
     emptyText: String,
     modifier: Modifier = Modifier,
     onRetry: () -> Unit,
+    onRetryMore: () -> Unit,
     onFollow: (Long) -> Unit,
     onUnfollowClick: (RelationUser) -> Unit,
+    onToggleSpecial: (Long) -> Unit,
+    onSetGroups: (RelationUser) -> Unit,
     onOpenSpace: (Long, String) -> Unit,
 ) {
     val palette = LocalBiliPalette.current
@@ -839,18 +965,24 @@ private fun RelationList(
                 items(list.items, key = { user -> "user-${user.mid}" }) { user ->
                     RelationRow(
                         user = user,
-                        isFansPage = isFansPage,
+                        attribute = displayedAttribute(user, isSelf, viewerMid, viewerRelation),
+                        isOwnFansPage = isSelf && isFansPage,
                         busy = user.mid in busyMids,
                         onOpen = { onOpenSpace(user.mid, user.name) },
                         onFollow = { onFollow(user.mid) },
                         onUnfollowClick = { onUnfollowClick(user) },
+                        isSpecial = user.mid in specialMids,
+                        specialBusy = specialBusy == user.mid,
+                        showSpecial = isSelf && !isFansPage,
+                        onToggleSpecial = { onToggleSpecial(user.mid) },
+                        onSetGroups = { onSetGroups(user) },
                     )
                 }
                 item(key = "footer") {
                     RelationListFooter(
                         list = list,
                         type = type,
-                        onRetry = onRetry,
+                        onRetry = onRetryMore,
                     )
                 }
             }
@@ -915,15 +1047,21 @@ private fun RelationListFooter(
 @Composable
 private fun RelationRow(
     user: RelationUser,
-    isFansPage: Boolean,
+    attribute: Int?,
+    isOwnFansPage: Boolean,
     busy: Boolean,
     onOpen: () -> Unit,
     onFollow: () -> Unit,
     onUnfollowClick: () -> Unit,
+    isSpecial: Boolean,
+    specialBusy: Boolean,
+    showSpecial: Boolean,
+    onToggleSpecial: () -> Unit,
+    onSetGroups: () -> Unit,
 ) {
     val palette = LocalBiliPalette.current
-    val action = relationAction(user.attribute, isFansPage)
-    val label = relationActionLabel(action, isFansPage)
+    val action = relationAction(attribute)
+    val label = relationActionLabel(action, isOwnFansPage)
     var menuOpen by remember(user.mid) { mutableStateOf(false) }
 
     Row(
@@ -998,6 +1136,37 @@ private fun RelationRow(
                     expanded = menuOpen,
                     onDismissRequest = { menuOpen = false },
                 ) {
+                    if (showSpecial) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (specialBusy) "处理中…" else specialActionLabel(isSpecial),
+                                    fontSize = 13.sp,
+                                    color = palette.textPrimary,
+                                )
+                            },
+                            enabled = !specialBusy,
+                            onClick = {
+                                menuOpen = false
+                                onToggleSpecial()
+                            },
+                        )
+                    }
+                    if (showSpecial) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "设置分组",
+                                    fontSize = 13.sp,
+                                    color = palette.textPrimary,
+                                )
+                            },
+                            onClick = {
+                                menuOpen = false
+                                onSetGroups()
+                            },
+                        )
+                    }
                     DropdownMenuItem(
                         text = {
                             Text(

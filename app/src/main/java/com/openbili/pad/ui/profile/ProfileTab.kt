@@ -20,3 +20,11 @@ enum class ProfilePostOrder(val label: String, val api: String) {
     MostPlayed("最多播放", "click"),
     MostFavorited("最多收藏", "stow"),
 }
+
+/** 投稿网格是否应自动加载下一页：出错后不自动重试，只能点「重试」 */
+fun shouldAutoLoadMorePosts(
+    nearEnd: Boolean,
+    end: Boolean,
+    loading: Boolean,
+    error: String?,
+): Boolean = nearEnd && !end && !loading && error == null

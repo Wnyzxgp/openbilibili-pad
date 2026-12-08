@@ -121,6 +121,8 @@ class AuthRepository(
 
     fun logout() {
         cookieStore.clear()
+        // 退出登录 = 本机授权状态整体清空；下一个账号从未取消授权的状态开始
+        AuthPrefs.appAuthOptOut = false
         _account.value = null
     }
 

@@ -677,8 +677,10 @@ private fun PostsTab(
             state.posts.isNotEmpty() && last >= state.posts.size - 4
         }
     }
-    LaunchedEffect(nearEnd, state.postsEnd, state.postsLoading) {
-        if (nearEnd && !state.postsEnd && !state.postsLoading) onLoadMore()
+    LaunchedEffect(nearEnd, state.postsEnd, state.postsLoading, state.postsError) {
+        if (shouldAutoLoadMorePosts(nearEnd, state.postsEnd, state.postsLoading, state.postsError)) {
+            onLoadMore()
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -718,8 +720,33 @@ private fun PostsTab(
                 items(state.posts, key = { it.bvid }) { video ->
                     SpaceVideoCard(video = video, onClick = { onOpenVideo(video.bvid) })
                 }
-                if (!state.postsEnd) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
+                when {
+                    state.postsError != null && state.posts.isNotEmpty() -> item(span = { GridItemSpan(maxLineSpan) }) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(12.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = state.postsError,
+                                fontSize = 12.sp,
+                                color = palette.textSecondary,
+                                maxLines = 2,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "重试",
+                                fontSize = 12.sp,
+                                color = palette.pink,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { onLoadMore() }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+
+                    !state.postsEnd -> item(span = { GridItemSpan(maxLineSpan) }) {
                         Box(
                             Modifier.fillMaxWidth().padding(12.dp),
                             contentAlignment = Alignment.Center,
@@ -730,8 +757,8 @@ private fun PostsTab(
                             )
                         }
                     }
-                } else if (state.postsTotal > 0) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
+
+                    state.postsTotal > 0 -> item(span = { GridItemSpan(maxLineSpan) }) {
                         Text(
                             text = "共 ${formatCount(state.postsTotal.toLong())} 个投稿",
                             fontSize = 12.sp,

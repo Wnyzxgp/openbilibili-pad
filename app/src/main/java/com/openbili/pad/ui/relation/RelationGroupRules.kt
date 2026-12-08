@@ -64,3 +64,53 @@ object RelationGroupRules {
         return listOfNotNull(special, default) + custom + listOfNotNull(whisper)
     }
 }
+
+/** 已提交、但服务端 tags 列表尚未确认的乐观变更 */
+internal sealed interface PendingGroupOp {
+    data class Create(val tagId: Long, val name: String) : PendingGroupOp
+    data class Rename(val tagId: Long, val name: String) : PendingGroupOp
+    data class Delete(val tagId: Long) : PendingGroupOp
+}
+
+/**
+ * 把未确认的乐观变更叠加到服务端列表上。
+ * 返回 (合并后的列表, 仍未确认的变更)；已被服务端结果确认的变更会从 pending 中移除。
+ */
+internal fun applyPending(
+    server: List<RelationGroup>,
+    pending: List<PendingGroupOp>,
+): Pair<List<RelationGroup>, List<PendingGroupOp>> {
+    var groups = server
+    val stillPending = mutableListOf<PendingGroupOp>()
+    for (op in pending) {
+        when (op) {
+            is PendingGroupOp.Create -> {
+                if (groups.none { it.tagId == op.tagId }) {
+                    groups = groups + RelationGroup(op.tagId, op.name, 0)
+                    stillPending += op
+                }
+            }
+
+            is PendingGroupOp.Rename -> {
+                val target = groups.firstOrNull { it.tagId == op.tagId }
+                if (target == null || target.name == op.name) {
+                    // 服务端还没有这个分组（可能和 Create 同批），保留变更；或已生效
+                    if (target == null) stillPending += op
+                } else {
+                    groups = groups.map {
+                        if (it.tagId == op.tagId) it.copy(name = op.name) else it
+                    }
+                    stillPending += op
+                }
+            }
+
+            is PendingGroupOp.Delete -> {
+                if (groups.any { it.tagId == op.tagId }) {
+                    groups = groups.filterNot { it.tagId == op.tagId }
+                    stillPending += op
+                }
+            }
+        }
+    }
+    return groups to stillPending
+}

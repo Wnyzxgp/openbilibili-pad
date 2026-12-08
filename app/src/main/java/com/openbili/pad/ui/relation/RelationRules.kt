@@ -38,25 +38,52 @@ enum class RelationTab(val type: String, val label: String) {
 enum class RelationAction { FOLLOW, FOLLOWED, MUTUAL, NONE }
 
 /**
- * 根据接口里的 attribute 和高低页类型决定按钮。
+ * 根据当前登录用户与对方的关系决定按钮。
  *
- * 0 未关注 → 「关注」（粉丝页文案是「回关」）；2 已关注 → 「已关注」；6 互相关注 → 「互相关注」。
- * 关注页里出现 0 只可能来自「刚取消关注、行还没移除」或他人的关注列表，仍然给「关注」按钮，
- * 这样取消后可以原地再关注回来。
+ * 0 未关注 → 「关注」；2 已关注 → 「已关注」；6 互相关注 → 「互相关注」；
+ * null / 负数表示关系未知（查询失败），不显示按钮。
  */
-fun relationAction(attribute: Int, isFansPage: Boolean): RelationAction = when {
-    attribute <= 0 -> RelationAction.FOLLOW
+fun relationAction(attribute: Int?): RelationAction = when {
+    attribute == null || attribute < 0 -> RelationAction.NONE
+    attribute == 0 -> RelationAction.FOLLOW
     attribute == 6 -> RelationAction.MUTUAL
+    attribute == 128 -> RelationAction.NONE
     else -> RelationAction.FOLLOWED
 }
 
-/** 关系按钮文案；[RelationAction.NONE] 不显示按钮，返回 null */
-fun relationActionLabel(action: RelationAction, isFansPage: Boolean): String? = when (action) {
-    RelationAction.FOLLOW -> if (isFansPage) "回关" else "关注"
+/** 关系按钮文案；只有「我自己的粉丝页」才把关注说成「回关」 */
+fun relationActionLabel(action: RelationAction, isOwnFansPage: Boolean): String? = when (action) {
+    RelationAction.FOLLOW -> if (isOwnFansPage) "回关" else "关注"
     RelationAction.FOLLOWED -> "已关注"
     RelationAction.MUTUAL -> "互相关注"
     RelationAction.NONE -> null
 }
+
+/** 列表行该用哪个关系值：自己的列表用接口 attribute，他人列表用 viewerRelation */
+fun displayedAttribute(
+    user: RelationUser,
+    isSelf: Boolean,
+    viewerMid: Long,
+    viewerRelation: Map<Long, Int>,
+): Int? = when {
+    user.mid == viewerMid -> null
+    isSelf -> user.attribute
+    else -> viewerRelation[user.mid]
+}
+
+/** 关注成功后写入的属性：对方关注了我就是互粉，否则是已关注 */
+fun attributeAfterFollow(isFan: Boolean): Int = if (isFan) 6 else 2
+
+/** 特别关注菜单项文案 */
+fun specialActionLabel(isSpecial: Boolean): String = if (isSpecial) "取消特别关注" else "设为特别关注"
+
+/** 设置分组对话框：空集合表示仅默认分组 */
+fun toggleGroupSelection(current: Set<Long>, tagId: Long): Set<Long> =
+    when {
+        tagId <= 0L -> emptySet()
+        tagId in current -> current - tagId
+        else -> current + tagId
+    }
 
 /** 分页合并：按 mid 去重，保留先出现的顺序（旧列表在前） */
 fun mergeRelationUsers(
@@ -115,26 +142,15 @@ fun relationErrorMessage(
     return usable ?: "请求失败（$code）"
 }
 
-/**
- * 关注 / 粉丝列表「超过可见页数」的业务错误码。
- *
- * 2026-12-08：文档与实测记录里都没有稳定的 code（B 站通常返回空页而不是报错），
- * 所以先固定返回 false，不要乱猜：到达上限由「空页 / 短页且 total 仍大于已加载数」判定。
- * 以后实测到明确 code 再在这里补。
- */
-fun isPageLimitError(code: Int): Boolean {
-    // 参数保留在签名里，等实测到 code 后直接补判断，调用方不用改。
-    return false
-}
-
 /** 列表底部的上限文案；[limit] 是已加载到的条数 */
 fun pageLimitText(type: String, limit: Int?): String {
     if (limit != null && limit > 0) return "仅可查看前 $limit 位"
     return if (type == RELATION_TYPE_FANS) "仅可查看部分粉丝" else "仅可查看部分关注"
 }
 
-/** P8 分组管理入口：只有自己的列表可管理，他人列表只读 */
-fun canManageGroups(isSelf: Boolean): Boolean = isSelf
+/** 是否还能自动加载下一页：出错后不自动重试，只能点 footer 的「重试」 */
+fun canLoadMore(list: RelationListState): Boolean =
+    !list.loading && !list.loadingMore && !list.listEnd && list.page > 0 && list.error == null
 
 // ---------------------------------------------------------------- 分组栏
 

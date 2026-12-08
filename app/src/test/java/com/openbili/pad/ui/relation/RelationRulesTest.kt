@@ -11,12 +11,31 @@ class RelationRulesTest {
 
     @Test
     fun `attribute maps to action and label`() {
-        assertEquals(RelationAction.FOLLOW, relationAction(0, isFansPage = false))
-        assertEquals(RelationAction.FOLLOWED, relationAction(2, isFansPage = false))
-        assertEquals(RelationAction.MUTUAL, relationAction(6, isFansPage = false))
-        assertEquals("关注", relationActionLabel(RelationAction.FOLLOW, false))
-        assertEquals("回关", relationActionLabel(RelationAction.FOLLOW, true))
-        assertEquals("互相关注", relationActionLabel(RelationAction.MUTUAL, true))
+        assertEquals(RelationAction.FOLLOW, relationAction(0))
+        assertEquals(RelationAction.FOLLOWED, relationAction(2))
+        assertEquals(RelationAction.MUTUAL, relationAction(6))
+        assertEquals(RelationAction.NONE, relationAction(null))
+        assertEquals(RelationAction.NONE, relationAction(-1))
+        assertEquals(RelationAction.NONE, relationAction(128))
+        assertEquals("关注", relationActionLabel(RelationAction.FOLLOW, isOwnFansPage = false))
+        assertEquals("回关", relationActionLabel(RelationAction.FOLLOW, isOwnFansPage = true))
+        assertEquals("互相关注", relationActionLabel(RelationAction.MUTUAL, isOwnFansPage = true))
+        assertEquals(null, relationActionLabel(RelationAction.NONE, isOwnFansPage = false))
+    }
+
+    @Test
+    fun `displayed attribute prefers viewer relation for others`() {
+        val user = RelationUser(mid = 9, name = "用户", attribute = 2)
+        assertEquals(2, displayedAttribute(user, isSelf = true, viewerMid = 1, viewerRelation = emptyMap()))
+        assertEquals(null, displayedAttribute(user.copy(mid = 1), isSelf = true, viewerMid = 1, viewerRelation = emptyMap()))
+        assertEquals(6, displayedAttribute(user, isSelf = false, viewerMid = 1, viewerRelation = mapOf(9L to 6)))
+        assertEquals(null, displayedAttribute(user, isSelf = false, viewerMid = 1, viewerRelation = emptyMap()))
+    }
+
+    @Test
+    fun `following a known fan restores mutual`() {
+        assertEquals(6, attributeAfterFollow(isFan = true))
+        assertEquals(2, attributeAfterFollow(isFan = false))
     }
 
     @Test
@@ -70,6 +89,62 @@ class RelationRulesTest {
             entries.map { it.name },
         )
         assertEquals(657L, entries[0].count)
+    }
+
+    @Test
+    fun `can load more only without error end or in flight`() {
+        val base = RelationListState(page = 2)
+        assertTrue(canLoadMore(base))
+        assertFalse(canLoadMore(base.copy(error = "加载失败")))
+        assertFalse(canLoadMore(base.copy(listEnd = true)))
+        assertFalse(canLoadMore(base.copy(page = 0)))
+        assertFalse(canLoadMore(base.copy(loadingMore = true)))
+    }
+
+    @Test
+    fun `special follow label reflects current state`() {
+        assertEquals("设为特别关注", specialActionLabel(isSpecial = false))
+        assertEquals("取消特别关注", specialActionLabel(isSpecial = true))
+    }
+
+    @Test
+    fun `pending group ops override stale server list`() {
+        val server = listOf(RelationGroup(0L, "默认分组", 10), RelationGroup(7L, "Old", 2))
+        val created = RelationGroup(9L, "New", 0)
+        val (withCreate, createPending) = applyPending(
+            server,
+            listOf(PendingGroupOp.Create(9, "New")),
+        )
+        assertEquals(listOf(0L, 7L, 9L), withCreate.map { it.tagId })
+        assertEquals(1, createPending.size)
+
+        val (confirmed, none) = applyPending(
+            server + created,
+            listOf(PendingGroupOp.Create(9, "New")),
+        )
+        assertTrue(none.isEmpty())
+        assertEquals(3, confirmed.size)
+
+        val (renamed, renamePending) = applyPending(
+            server,
+            listOf(PendingGroupOp.Rename(7, "NewName")),
+        )
+        assertEquals("NewName", renamed.first { it.tagId == 7L }.name)
+        assertEquals(1, renamePending.size)
+
+        val (deleted, deletePending) = applyPending(
+            server,
+            listOf(PendingGroupOp.Delete(7)),
+        )
+        assertFalse(deleted.any { it.tagId == 7L })
+        assertEquals(1, deletePending.size)
+
+        val (alreadyDeleted, cleared) = applyPending(
+            listOf(RelationGroup(0L, "默认分组", 10)),
+            listOf(PendingGroupOp.Delete(7)),
+        )
+        assertTrue(cleared.isEmpty())
+        assertEquals(1, alreadyDeleted.size)
     }
 
     @Test

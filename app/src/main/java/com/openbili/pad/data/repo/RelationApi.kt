@@ -1,5 +1,6 @@
 package com.openbili.pad.data.repo
 
+import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.openbili.pad.data.model.RelationGroup
@@ -7,6 +8,7 @@ import com.openbili.pad.data.model.RelationPage
 import com.openbili.pad.data.model.RelationUser
 import com.openbili.pad.data.network.BiliClient
 import com.openbili.pad.data.network.guardRisk
+import com.openbili.pad.util.runCatchingCancellable
 import java.io.IOException
 import java.net.URLEncoder
 
@@ -64,6 +66,21 @@ internal class RelationApi(private val client: BiliClient) {
             RelationParsers.userTags(root)
         }
 
+    /** 当前登录用户与一批用户的关系；查询失败的用户不出现在结果里 */
+    suspend fun viewerRelations(fids: List<Long>): Map<Long, Int> {
+        if (fids.isEmpty()) return emptyMap()
+        val result = HashMap<Long, Int>(fids.size)
+        for (chunk in fids.distinct().chunked(RELATIONS_BATCH)) {
+            val part = runCatchingCancellable {
+                request("https://api.bilibili.com/x/relation/relations?fids=" + chunk.joinToString(",")) { root ->
+                    RelationParsers.viewerRelations(root)
+                }
+            }.getOrDefault(emptyMap())
+            result.putAll(part)
+        }
+        return result
+    }
+
     // ---------------------------------------------------------------- 分组写操作
     // 已实测：create 返回 data.tagid；update/del 成功时 data=null。
     // 未实测：addUsers / moveUsers / special，先不暴露，避免误改用户分组。
@@ -89,6 +106,38 @@ internal class RelationApi(private val client: BiliClient) {
         postForm(
             "https://api.bilibili.com/x/relation/tag/del",
             mapOf("tagid" to tagId.toString()),
+        )
+    }
+
+    /** 特别关注列表：data 直接是 mid 数组 */
+    suspend fun specialMids(): Set<Long> =
+        request("https://api.bilibili.com/x/relation/tag/special") { root ->
+            root.getAsJsonArray("data")
+                ?.mapNotNull { it.takeIf(JsonElement::isJsonPrimitive)?.asLong }
+                ?.toSet()
+                .orEmpty()
+        }
+
+    suspend fun setSpecial(mid: Long, on: Boolean) {
+        postForm(
+            if (on) {
+                "https://api.bilibili.com/x/relation/tag/special/add"
+            } else {
+                "https://api.bilibili.com/x/relation/tag/special/del"
+            },
+            mapOf("fid" to mid.toString()),
+        )
+    }
+
+    /**
+     * 覆盖式设置某人的自定义分组；tagIds 为空表示只保留默认分组（服务端用 tagids=0）。
+     * 已实测：addUsers 是覆盖，不是追加。
+     */
+    suspend fun setUserGroups(mid: Long, tagIds: List<Long>) {
+        val payload = tagIds.filter { it > 0 }.sorted().joinToString(",").ifBlank { "0" }
+        postForm(
+            "https://api.bilibili.com/x/relation/tags/addUsers",
+            mapOf("fids" to mid.toString(), "tagids" to payload),
         )
     }
 
@@ -125,5 +174,9 @@ internal class RelationApi(private val client: BiliClient) {
             throw RelationException(code, message.ifBlank { "请求失败 $code" })
         }
         return parse(root)
+    }
+
+    private companion object {
+        const val RELATIONS_BATCH = 50
     }
 }
