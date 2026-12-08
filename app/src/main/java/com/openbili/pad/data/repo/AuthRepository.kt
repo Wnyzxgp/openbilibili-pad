@@ -14,6 +14,7 @@ import com.openbili.pad.data.model.httpsify
 import com.openbili.pad.data.network.AppAuth
 import com.openbili.pad.data.network.BiliClient
 import com.openbili.pad.data.network.CookieStore
+import com.openbili.pad.data.prefs.AuthPrefs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -90,6 +91,8 @@ class AuthRepository(
 
     /** 尝试用登录 Cookie 换取 App 端 access_key（不同接口逐个试，成功则落盘） */
     suspend fun exchangeAccessKeyFromCookie(): String? {
+        // 用户在设置里主动取消过授权：不再自动换取，避免进直播间时又把 access_key 写回来
+        if (AuthPrefs.appAuthOptOut) return null
         val existing = cookieStore.value("access_key").orEmpty()
         val urls = listOf(
             "https://passport.bilibili.com/x/passport-login/oauth2/access_token/info",
@@ -108,6 +111,8 @@ class AuthRepository(
             val token = listOf("access_token", "access_key").firstNotNullOfOrNull { key ->
                 data.get(key)?.asString?.takeIf { it.isNotBlank() }
             } ?: continue
+            // 取消授权与自动换取可能并发：拿到 token 时再确认一次，避免把用户刚删掉的授权写回来
+            if (AuthPrefs.appAuthOptOut) return null
             cookieStore.put("access_key", token)
             return token
         }
@@ -117,6 +122,13 @@ class AuthRepository(
     fun logout() {
         cookieStore.clear()
         _account.value = null
+    }
+
+    /** 取消 App 授权：删除本机 access_key，并阻止下次进直播间时用 Cookie 自动换回。 */
+    fun cancelAppAuth() {
+        // 先落标记再删：即使自动换取正在请求中，也不会把 access_key 写回
+        AuthPrefs.appAuthOptOut = true
+        cookieStore.remove("access_key")
     }
 
     // ------------------------------------------------------------ TV 扫码（换 access_key）
@@ -155,6 +167,7 @@ class AuthRepository(
             0 -> {
                 if (data.accessToken.isNotBlank()) {
                     cookieStore.put("access_key", data.accessToken)
+                    AuthPrefs.appAuthOptOut = false
                 }
                 QrPoll.Success
             }

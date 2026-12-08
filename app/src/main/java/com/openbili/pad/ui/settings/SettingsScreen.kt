@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,8 +18,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Slider
@@ -41,7 +44,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openbili.pad.data.local.DanmakuPrefsStore
 import com.openbili.pad.data.local.PlayerPrefsStore
+import com.openbili.pad.data.network.AppAuthScope
 import com.openbili.pad.ui.components.BackArrow
+import com.openbili.pad.ui.components.ConfirmDialog
 import com.openbili.pad.ui.player.DanmakuSettings
 import com.openbili.pad.ui.theme.LocalBiliPalette
 
@@ -162,8 +167,11 @@ private fun AccountSection(
 ) {
     val palette = LocalBiliPalette.current
     var showTvLogin by remember { mutableStateOf(false) }
+    var showCancelAuth by remember { mutableStateOf(false) }
+    var showLogoutConfirm by remember { mutableStateOf(false) }
     var hasAccessKey by remember { mutableStateOf(false) }
-    androidx.compose.runtime.LaunchedEffect(account) {
+    var authRefresh by remember { mutableIntStateOf(0) }
+    androidx.compose.runtime.LaunchedEffect(account, authRefresh) {
         hasAccessKey = runCatching {
             com.openbili.pad.AppContainer.client.accessKey().isNotBlank()
         }.getOrDefault(false)
@@ -196,26 +204,40 @@ private fun AccountSection(
         )
 
         Spacer(Modifier.height(18.dp))
-        ItemTitle("App 授权（直播弹幕）")
-        Spacer(Modifier.height(6.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("App 授权", fontSize = 13.5.sp, color = palette.textPrimary)
+            Spacer(Modifier.width(10.dp))
+            // 状态只用「绿 / 灰」圆点，不再用蓝色（U14 约定）
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(if (hasAccessKey) palette.success else palette.textSecondary),
+            )
+            Spacer(Modifier.width(6.dp))
             Text(
                 text = if (hasAccessKey) "已开启" else "未开启",
                 fontSize = 12.5.sp,
-                color = if (hasAccessKey) palette.blue else palette.textSecondary,
+                color = palette.textSecondary,
             )
-            Spacer(Modifier.width(10.dp))
-            Text(
-                text = "扫码授权",
-                fontSize = 12.5.sp,
-                color = palette.pink,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(palette.pink.copy(alpha = 0.12f))
-                    .clickable { showTvLogin = true }
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-            )
+            Spacer(Modifier.weight(1f))
+            if (hasAccessKey) {
+                ActionChip("重新授权") { showTvLogin = true }
+                Spacer(Modifier.width(8.dp))
+                ActionChip("取消授权", danger = true) { showCancelAuth = true }
+            } else {
+                ActionChip("扫码授权") { showTvLogin = true }
+            }
         }
+        Spacer(Modifier.height(10.dp))
+        // 使用范围只维护一份：AppAuthScope（设置页与 TvLoginDialog 共用）
+        AuthScopeLine("用于", AppAuthScope.USES)
+        AuthScopeLine("不授权", AppAuthScope.WITHOUT)
+        AuthScopeLine("授权方式", "用 B 站 App 扫码，相当于在本设备新增一次「电视端」登录")
+        AuthScopeLine("保存位置", AppAuthScope.STORAGE)
 
         Spacer(Modifier.height(22.dp))
         Text(
@@ -225,16 +247,87 @@ private fun AccountSection(
             modifier = Modifier
                 .clip(RoundedCornerShape(50))
                 .background(palette.danger.copy(alpha = 0.10f))
-                .clickable {
-                    com.openbili.pad.AppContainer.authRepository.logout()
-                    onLogout()
-                }
+                .clickable { showLogoutConfirm = true }
                 .padding(horizontal = 18.dp, vertical = 8.dp),
         )
 
         if (showTvLogin) {
-            com.openbili.pad.ui.login.TvLoginDialog(onDismiss = { showTvLogin = false })
+            com.openbili.pad.ui.login.TvLoginDialog(
+                onDismiss = {
+                    showTvLogin = false
+                    // 扫码成功后 access_key 已落盘，关闭弹窗时刷新一次状态
+                    authRefresh++
+                },
+            )
         }
+        if (showCancelAuth) {
+            ConfirmDialog(
+                title = "取消授权",
+                message = "取消后将删除本机保存的 App 授权，直播弹幕改用网页通道。" +
+                    "如需同时让该授权在服务端失效，请到 B 站 App 的「登录设备管理」中移除对应设备" +
+                    "（我的 → 设置 → 安全隐私 → 登录设备管理）。",
+                confirmText = "取消授权",
+                onConfirm = {
+                    com.openbili.pad.AppContainer.authRepository.cancelAppAuth()
+                    authRefresh++
+                },
+                onDismiss = { showCancelAuth = false },
+            )
+        }
+        if (showLogoutConfirm) {
+            ConfirmDialog(
+                title = "退出登录",
+                message = "退出后需要重新扫码登录，确定退出吗？",
+                confirmText = "退出",
+                onConfirm = {
+                    com.openbili.pad.AppContainer.authRepository.logout()
+                    onLogout()
+                },
+                onDismiss = { showLogoutConfirm = false },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActionChip(
+    text: String,
+    danger: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val palette = LocalBiliPalette.current
+    val color = if (danger) palette.danger else palette.pink
+    Text(
+        text = text,
+        fontSize = 12.5.sp,
+        color = color,
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(color.copy(alpha = 0.12f))
+            .clickable { onClick() }
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+    )
+}
+
+@Composable
+private fun AuthScopeLine(label: String, value: String) {
+    val palette = LocalBiliPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 1.dp),
+    ) {
+        Text(
+            text = "$label：",
+            fontSize = 11.5.sp,
+            color = palette.textSecondary,
+        )
+        Text(
+            text = value,
+            fontSize = 11.5.sp,
+            color = palette.textPrimary,
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 

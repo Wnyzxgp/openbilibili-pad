@@ -49,7 +49,7 @@ android {
         // 每次构建自动涨版本号，避免 vivo 安装器弹「已安装相同版本」
         // 直接用 epoch 秒（< 2^31），不再取模回绕；跨周期构建不会降级
         versionCode = (System.currentTimeMillis() / 1000).toInt()
-        versionName = "0.2.0"
+        versionName = "0.2.1"
     }
 
     signingConfigs {

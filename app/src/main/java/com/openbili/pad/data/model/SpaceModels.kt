@@ -20,6 +20,12 @@ data class SpaceVideo(
     val play: Long,
     val created: Long,
 )
+
+/** 投稿分页：total 用于判断是否到底 */
+data class SpaceVideoPage(
+    val items: List<SpaceVideo> = emptyList(),
+    val total: Int = 0,
+)
 /** UP 主的合集 */
 data class SpaceSeason(
     val seasonId: Long,

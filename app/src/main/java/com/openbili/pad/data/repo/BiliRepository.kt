@@ -3,6 +3,7 @@ package com.openbili.pad.data.repo
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.google.gson.reflect.TypeToken
+import com.openbili.pad.data.model.SpaceVideoPage
 import com.openbili.pad.data.model.BangumiCard
 import com.openbili.pad.data.model.BangumiData
 import com.openbili.pad.data.model.BangumiDetail
@@ -75,6 +76,9 @@ class BiliRepository(
     private val signer: WbiSigner,
     private val grpc: com.openbili.pad.data.network.BiliGrpc? = null,
 ) {
+
+    /** 关注 / 粉丝 / 分组接口（新代码放 RelationApi，不再堆进本文件） */
+    internal val relationApi = RelationApi(client)
 
     /** 热门视频列表 */
     suspend fun popular(page: Int = 1, pageSize: Int = 30): List<VideoCard> {
@@ -815,8 +819,18 @@ class BiliRepository(
         page: Int = 1,
         pageSize: Int = 20,
         order: String = "pubdate",
-    ): List<SpaceVideo> {
-        if (mid <= 0) return emptyList()
+    ): List<SpaceVideo> = runCatching {
+        spaceVideoPage(mid, page, pageSize, order).items
+    }.getOrDefault(emptyList())
+
+    /** 投稿分页（带总数）；失败抛异常，调用方用 Errors.friendly 展示 */
+    suspend fun spaceVideoPage(
+        mid: Long,
+        page: Int = 1,
+        pageSize: Int = 20,
+        order: String = "pubdate",
+    ): SpaceVideoPage {
+        if (mid <= 0) return SpaceVideoPage()
         val params = mapOf(
             "mid" to mid.toString(),
             "pn" to page.toString(),
@@ -824,21 +838,22 @@ class BiliRepository(
             "order" to order,
             "platform" to "web",
         )
-        val json = runCatching {
-            client.get(
-                "https://api.bilibili.com/x/space/wbi/arc/search?" + signer.sign(params),
-                referer = "https://space.bilibili.com/$mid/video",
-            )
-        }.getOrNull() ?: return emptyList()
+        val json = client.get(
+            "https://api.bilibili.com/x/space/wbi/arc/search?" + signer.sign(params),
+            referer = "https://space.bilibili.com/$mid/video",
+        )
         val root = runCatching { JsonParser.parseString(json).asJsonObject }.getOrNull()
-            ?: return emptyList()
-        guardRisk(root.get("code")?.asInt ?: -1)
-        if (root.get("code")?.asInt != 0) return emptyList()
-        val vlist = root.getAsJsonObject("data")
-            ?.getAsJsonObject("list")
-            ?.getAsJsonArray("vlist")
-            ?: return emptyList()
-        return vlist.mapNotNull { element ->
+            ?: throw java.io.IOException("投稿数据解析失败")
+        val code = root.get("code")?.asInt ?: -1
+        guardRisk(code)
+        if (code != 0) {
+            val message = root.get("message")?.asString.orEmpty()
+            throw java.io.IOException(message.ifBlank { "请求失败 $code" })
+        }
+        val data = root.getAsJsonObject("data") ?: return SpaceVideoPage()
+        val vlist = data.getAsJsonObject("list")?.getAsJsonArray("vlist")
+            ?: return SpaceVideoPage()
+        val items = vlist.mapNotNull { element ->
             val item = element as? JsonObject ?: return@mapNotNull null
             val bvid = item.get("bvid")?.asString.orEmpty()
             if (bvid.isBlank()) return@mapNotNull null
@@ -851,6 +866,8 @@ class BiliRepository(
                 created = item.get("created")?.asLong ?: 0L,
             )
         }
+        val total = data.getAsJsonObject("page")?.get("count")?.asInt ?: items.size
+        return SpaceVideoPage(items, total)
     }
     /** 观看历史（需要登录）。字段类型不稳定，用 JsonObject 容错解析 */
     suspend fun history(page: Int = 1, pageSize: Int = 30): List<HistoryEntry> {
@@ -1104,7 +1121,10 @@ class BiliRepository(
             id to name
         }.toMap()
     }.getOrDefault(emptyMap())
-    /** 弹幕服务器端点：优先 App 端接口（下发 7824 端口），失败再退旧版 getConf */
+    /**
+     * 弹幕服务器端点：优先 App 端接口（下发 7824 端口），失败再退旧版 getConf。
+     * 新增 access_key 用途时同步更新 [com.openbili.pad.data.network.AppAuthScope]。
+     */
     suspend fun liveDanmuInfo(roomId: Long): DanmuEndpoint {
         val accessKey = client.accessKey()
 

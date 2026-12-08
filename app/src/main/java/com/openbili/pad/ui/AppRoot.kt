@@ -39,6 +39,7 @@ import com.openbili.pad.ui.login.AccountDialog
 import com.openbili.pad.ui.login.LoginDialog
 import com.openbili.pad.ui.profile.ProfileScreen
 import com.openbili.pad.ui.region.RegionScreen
+import com.openbili.pad.ui.relation.RelationScreen
 import com.openbili.pad.ui.search.SearchScreen
 import com.openbili.pad.ui.theme.LocalBiliPalette
 import com.openbili.pad.ui.video.VideoScreen
@@ -61,6 +62,7 @@ object Routes {
     const val BANGUMI = "bangumi"
     const val BANGUMI_SEASON = "bangumi/season/{seasonId}/{title}"
     const val SPACE = "space/{mid}/{name}"
+    const val RELATION = "relation/{mid}/{type}?isSelf={isSelf}&name={name}"
     const val DYNAMIC = "dynamic"
     const val DYNAMIC_DETAIL = "dynamic/{id}"
     const val MESSAGES = "messages"
@@ -93,6 +95,9 @@ object Routes {
 
     fun space(mid: Long, name: String): String = "space/$mid/${android.net.Uri.encode(name)}"
 
+    fun relation(mid: Long, type: String, isSelf: Boolean, name: String): String =
+        "relation/$mid/$type?isSelf=$isSelf&name=${android.net.Uri.encode(name)}"
+
     fun spaceSeason(mid: Long, seasonId: Long, title: String): String =
         "space/season/$mid/$seasonId/${android.net.Uri.encode(title)}"
 
@@ -119,6 +124,7 @@ fun AppRoot(navController: NavHostController = rememberNavController()) {
         currentRoute == Routes.BANGUMI ||
         currentRoute == Routes.BANGUMI_SEASON ||
         currentRoute == Routes.SPACE ||
+        currentRoute == Routes.RELATION ||
         currentRoute == Routes.SPACE_SEASON ||
         currentRoute == Routes.SPACE_SERIES ||
         currentRoute == Routes.DYNAMIC ||
@@ -440,7 +446,16 @@ fun AppRoot(navController: NavHostController = rememberNavController()) {
                     onOpenVideo = { bvid -> navController.navigate(Routes.video(bvid)) },
                     onOpenFolder = { id, title -> navController.navigate(Routes.fav(id, title)) },
                     onLogin = { showLogin = true },
-                    onLogout = { navController.popBackStack() },
+                    onOpenRelation = { type ->
+                        navController.navigate(
+                            Routes.relation(
+                                mid = account?.mid ?: 0L,
+                                type = type,
+                                isSelf = true,
+                                name = account?.name.orEmpty(),
+                            )
+                        )
+                    },
                 )
             }
             composable(
@@ -518,6 +533,46 @@ fun AppRoot(navController: NavHostController = rememberNavController()) {
                         navController.navigate(Routes.spaceSeries(mid, seriesId, seriesName))
                     },
                     onOpenDynamic = { id -> navController.navigate("dynamic/$id") },
+                    onOpenRelation = { type ->
+                        navController.navigate(
+                            Routes.relation(
+                                mid = mid,
+                                type = type,
+                                isSelf = account?.mid == mid,
+                                name = name,
+                            )
+                        )
+                    },
+                )
+            }
+            composable(
+                route = Routes.RELATION,
+                arguments = listOf(
+                    navArgument("mid") { type = NavType.LongType },
+                    navArgument("type") { type = NavType.StringType },
+                    navArgument("isSelf") {
+                        type = NavType.BoolType
+                        defaultValue = false
+                    },
+                    navArgument("name") {
+                        type = NavType.StringType
+                        defaultValue = ""
+                    },
+                ),
+            ) { entry ->
+                val relationMid = entry.arguments?.getLong("mid") ?: 0L
+                val relationType = entry.arguments?.getString("type").orEmpty()
+                val relationIsSelf = entry.arguments?.getBoolean("isSelf") ?: false
+                val relationName = entry.arguments?.getString("name").orEmpty()
+                RelationScreen(
+                    mid = relationMid,
+                    type = relationType,
+                    isSelf = relationIsSelf,
+                    accountName = relationName,
+                    onBack = { navController.popBackStack() },
+                    onOpenSpace = { targetMid, targetName ->
+                        navController.navigate(Routes.space(targetMid, targetName))
+                    },
                 )
             }
         }

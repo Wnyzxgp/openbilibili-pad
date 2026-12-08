@@ -62,6 +62,7 @@ object AppContainer {
         com.openbili.pad.data.download.DownloadStore.init(appContext)
         com.openbili.pad.data.local.BangumiFavStore.init(appContext)
         com.openbili.pad.data.local.SearchHistoryStore.init(appContext)
+        com.openbili.pad.data.prefs.AuthPrefs.init(appContext)
     }
 }
 

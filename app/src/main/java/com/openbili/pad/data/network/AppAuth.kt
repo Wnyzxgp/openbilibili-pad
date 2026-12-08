@@ -4,6 +4,16 @@ import java.net.URLEncoder
 import java.security.MessageDigest
 
 /**
+ * App 授权（access_key）的使用范围文案：设置页与扫码弹窗共用一份，避免各写一份。
+ * 用途有增减时同步更新这里，以及 [BiliClient.accessKey]、`BiliGrpc`、`BiliRepository.liveDanmuInfo` 的注释。
+ */
+object AppAuthScope {
+    const val USES = "直播弹幕连接（App 通道）、视频清晰度列表（App 身份请求）"
+    const val WITHOUT = "直播弹幕自动改用网页通道，其他功能不受影响"
+    const val STORAGE = "仅保存在本机（不参与备份），退出登录时一并清除"
+}
+
+/**
  * B 站 App 端接口签名。
  *
  * App 端（含 TV 登录、app-room 直播接口）用 appkey + ts + sign 鉴权，

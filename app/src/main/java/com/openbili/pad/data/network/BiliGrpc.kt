@@ -19,6 +19,8 @@ import java.io.ByteArrayOutputStream
  *
  * 注意：OkHttp 读不到 HTTP/2 trailer，所以域错误码（`bili-status-code`）拿不到；
  * 这里以「HTTP 200 且拿到响应帧」视为成功，空响应视为失败。
+ *
+ * access_key 由 [accessKeyProvider] 提供；新增 access_key 用途时同步更新 [AppAuthScope]。
  */
 class BiliGrpc(private val client: OkHttpClient, private val accessKeyProvider: () -> String) {
 

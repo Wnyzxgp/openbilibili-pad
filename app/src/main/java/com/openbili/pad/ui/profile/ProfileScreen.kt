@@ -38,21 +38,27 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
-import com.openbili.pad.AppContainer
 import com.openbili.pad.data.model.Account
 import com.openbili.pad.data.model.BangumiEntry
 import com.openbili.pad.data.model.HistoryEntry
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.runtime.derivedStateOf
+import com.openbili.pad.ui.components.ErrorView
+import com.openbili.pad.ui.relation.RELATION_TYPE_FANS
+import com.openbili.pad.ui.relation.RELATION_TYPE_FOLLOWINGS
+import com.openbili.pad.ui.space.SortRow
+import com.openbili.pad.ui.space.SpaceVideoCard
 import com.openbili.pad.ui.theme.LocalBiliPalette
 import com.openbili.pad.util.formatCount
 import com.openbili.pad.util.formatDuration
-
-private val tabs = listOf("历史记录", "收藏夹", "追番", "稍后再看")
 
 @Composable
 fun ProfileScreen(
@@ -63,8 +69,8 @@ fun ProfileScreen(
     onOpenDownloads: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onOpenFolder: (Long, String) -> Unit,
+    onOpenRelation: (String) -> Unit = {},
     onLogin: () -> Unit,
-    onLogout: () -> Unit,
     // 以账号 mid 作为 key：切换账号后换新的 VM，避免沿用上一个账号的历史/收藏/追番
     viewModel: ProfileViewModel = viewModel(
         key = "profile-${account?.mid ?: 0}",
@@ -73,13 +79,7 @@ fun ProfileScreen(
 ) {
     val palette = LocalBiliPalette.current
     val state by viewModel.state.collectAsStateWithLifecycle()
-    var showTvLogin by remember { mutableStateOf(false) }
     var confirmClearHistory by remember { mutableStateOf(false) }
-    // access_key 是否存在（扫码授权后写入 Cookie 存储）
-    var hasAccessKey by remember { mutableStateOf(false) }
-    LaunchedEffect(showTvLogin, account) {
-        hasAccessKey = com.openbili.pad.AppContainer.client.accessKey().isNotBlank()
-    }
 
     if (account == null) {
         Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -106,28 +106,18 @@ fun ProfileScreen(
             account = account,
             following = state.following,
             followers = state.followers,
-            onLogout = onLogout,
+            onOpenRelation = onOpenRelation,
             onOpenMessages = onOpenMessages,
             onOpenDownloads = onOpenDownloads,
             unread = state.unread,
         )
 
-        // 直播弹幕需要 App 端授权（TV 扫码换 access_key）
+        // 设置入口保留；App 授权（TV 扫码）入口已按文档 P7 移除
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = if (hasAccessKey) "App 授权：已开启" else "App 授权（扫码）",
-                fontSize = 12.sp,
-                color = palette.blue,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(palette.blue.copy(alpha = 0.10f))
-                    .clickable { showTvLogin = true }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-            )
-            Spacer(Modifier.weight(1f))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -146,23 +136,19 @@ fun ProfileScreen(
             }
         }
 
-        if (showTvLogin) {
-            com.openbili.pad.ui.login.TvLoginDialog(onDismiss = { showTvLogin = false })
-        }
-
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(20.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            tabs.forEachIndexed { index, title ->
-                val selected = state.tab == index
+            ProfileTab.entries.forEachIndexed { index, tab ->
+                val selected = state.tab == tab
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.clickable { viewModel.selectTab(index) },
+                    modifier = Modifier.clickable { viewModel.selectTab(tab) },
                 ) {
                     Text(
-                        text = title,
+                        text = tab.label,
                         fontSize = 14.sp,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                         color = if (selected) palette.pink else palette.textSecondary,
@@ -177,7 +163,7 @@ fun ProfileScreen(
                     )
                 }
             }
-            if (state.tab == 0 && state.history.isNotEmpty()) {
+            if (state.tab == ProfileTab.History && state.history.isNotEmpty()) {
                 Spacer(Modifier.weight(1f))
                 Text(
                     text = "清空历史",
@@ -224,14 +210,21 @@ fun ProfileScreen(
                 }
 
                 else -> when (state.tab) {
-                    0 -> HistoryGrid(
+                    ProfileTab.History -> HistoryGrid(
                         items = state.history,
                         onOpenVideo = onOpenVideo,
                         onDelete = viewModel::removeHistory,
                     )
-                    1 -> FavFolderList(state.favFolders, onOpenFolder)
-                    2 -> BangumiGrid(state.bangumi)
-                    else -> WatchLaterGrid(state.watchLater, onOpenVideo, viewModel::removeWatchLater)
+                    ProfileTab.Favorite -> FavFolderList(state.favFolders, onOpenFolder)
+                    ProfileTab.Bangumi -> BangumiGrid(state.bangumi)
+                    ProfileTab.WatchLater -> WatchLaterGrid(state.watchLater, onOpenVideo, viewModel::removeWatchLater)
+                    ProfileTab.Posts -> PostsTab(
+                        state = state,
+                        onOpenVideo = onOpenVideo,
+                        onSelectOrder = viewModel::selectPostOrder,
+                        onLoadMore = { viewModel.loadPosts() },
+                        onRetry = { viewModel.loadPosts(reset = true) },
+                    )
                 }
             }
         }
@@ -256,13 +249,12 @@ private fun ProfileHeader(
     account: Account,
     following: Long,
     followers: Long,
-    onLogout: () -> Unit,
+    onOpenRelation: (String) -> Unit = {},
     onOpenMessages: () -> Unit = {},
     onOpenDownloads: () -> Unit = {},
     unread: Int = 0,
 ) {
     val palette = LocalBiliPalette.current
-    var confirmLogout by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -298,9 +290,9 @@ private fun ProfileHeader(
             }
             Spacer(Modifier.height(6.dp))
             Row {
-                StatText("关注", following)
+                StatText("关注", following, onClick = { onOpenRelation(RELATION_TYPE_FOLLOWINGS) })
                 Spacer(Modifier.width(18.dp))
-                StatText("粉丝", followers)
+                StatText("粉丝", followers, onClick = { onOpenRelation(RELATION_TYPE_FANS) })
                 Spacer(Modifier.width(18.dp))
                 Text(
                     text = "UID ${account.mid}",
@@ -350,38 +342,27 @@ private fun ProfileHeader(
                 .clickable { onOpenDownloads() }
                 .padding(horizontal = 12.dp, vertical = 7.dp),
         )
-        Spacer(Modifier.width(10.dp))
-        Text(
-            text = "退出登录",
-            fontSize = 12.sp,
-            color = palette.textSecondary,
-            modifier = Modifier
-                .clip(RoundedCornerShape(6.dp))
-                .background(palette.surfaceAlt)
-                .clickable {
-                    confirmLogout = true
-                }
-                .padding(horizontal = 12.dp, vertical = 7.dp),
-        )
-        if (confirmLogout) {
-            ConfirmDialog(
-                title = "退出登录",
-                message = "退出后需要重新扫码登录，确定退出吗？",
-                confirmText = "退出",
-                onConfirm = {
-                    AppContainer.authRepository.logout()
-                    onLogout()
-                },
-                onDismiss = { confirmLogout = false },
-            )
-        }
     }
 }
 
 @Composable
-private fun StatText(label: String, value: Long) {
+private fun StatText(
+    label: String,
+    value: Long,
+    onClick: (() -> Unit)? = null,
+) {
     val palette = LocalBiliPalette.current
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = if (onClick == null) {
+            Modifier
+        } else {
+            Modifier
+                .clip(RoundedCornerShape(4.dp))
+                .clickable { onClick() }
+                .padding(horizontal = 2.dp, vertical = 2.dp)
+        },
+    ) {
         Text(text = formatCount(value), fontSize = 13.sp, color = palette.textPrimary)
         Spacer(Modifier.width(4.dp))
         Text(text = label, fontSize = 11.5.sp, color = palette.textSecondary)
@@ -673,6 +654,93 @@ private fun WatchLaterGrid(
                     color = palette.textSecondary,
                     maxLines = 1,
                 )
+            }
+        }
+    }
+}
+
+/** 投稿 Tab：排序 + 网格 + 触底加载 */
+@Composable
+private fun PostsTab(
+    state: ProfileUiState,
+    onOpenVideo: (String) -> Unit,
+    onSelectOrder: (ProfilePostOrder) -> Unit,
+    onLoadMore: () -> Unit,
+    onRetry: () -> Unit,
+) {
+    val palette = LocalBiliPalette.current
+    val gridState = rememberLazyGridState()
+
+    val nearEnd by remember(state.posts.size) {
+        derivedStateOf {
+            val last = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            state.posts.isNotEmpty() && last >= state.posts.size - 4
+        }
+    }
+    LaunchedEffect(nearEnd, state.postsEnd, state.postsLoading) {
+        if (nearEnd && !state.postsEnd && !state.postsLoading) onLoadMore()
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        SortRow(
+            current = state.postsOrder.api,
+            onSelect = { key ->
+                ProfilePostOrder.entries.firstOrNull { it.api == key }?.let(onSelectOrder)
+            },
+        )
+        when {
+            state.postsLoading && state.posts.isEmpty() -> Box(
+                Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(color = palette.pink)
+            }
+
+            state.postsError != null && state.posts.isEmpty() -> ErrorView(
+                message = state.postsError,
+                title = "投稿加载失败",
+                onRetry = onRetry,
+                modifier = Modifier.fillMaxSize(),
+            )
+
+            state.posts.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("还没有投稿", fontSize = 14.sp, color = palette.textSecondary)
+            }
+
+            else -> LazyVerticalGrid(
+                columns = GridCells.Adaptive(220.dp),
+                state = gridState,
+                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                items(state.posts, key = { it.bvid }) { video ->
+                    SpaceVideoCard(video = video, onClick = { onOpenVideo(video.bvid) })
+                }
+                if (!state.postsEnd) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Box(
+                            Modifier.fillMaxWidth().padding(12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                color = palette.pink,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+                } else if (state.postsTotal > 0) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Text(
+                            text = "共 ${formatCount(state.postsTotal.toLong())} 个投稿",
+                            fontSize = 12.sp,
+                            color = palette.textSecondary,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                        )
+                    }
+                }
             }
         }
     }

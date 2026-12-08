@@ -72,4 +72,13 @@ class CookieStore(context: Context) {
             prefs.edit().putString(name, value).apply()
         }
     }
+
+    /** 删除单个 Cookie（例如取消 App 授权时移除 access_key），其他键保持不变。 */
+    fun remove(name: String) {
+        if (name.isBlank()) return
+        synchronized(lock) {
+            jar.apply(mapOf(name to null))
+            prefs.edit().remove(name).apply()
+        }
+    }
 }

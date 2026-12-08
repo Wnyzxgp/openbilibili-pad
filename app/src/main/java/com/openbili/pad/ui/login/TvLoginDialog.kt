@@ -32,6 +32,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.openbili.pad.AppContainer
 import com.openbili.pad.data.model.QrPoll
+import com.openbili.pad.data.network.AppAuthScope
 import com.openbili.pad.ui.theme.LocalBiliPalette
 import com.openbili.pad.util.generateQrBitmap
 import kotlinx.coroutines.delay
@@ -142,7 +143,7 @@ fun TvLoginDialog(
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "扫码后获得 access_key：用于 App 端接口（直播弹幕、播放元数据等）",
+                text = "扫码后获得本机 App 授权，用于：${AppAuthScope.USES}",
                 fontSize = 12.sp,
                 color = palette.textSecondary,
                 textAlign = TextAlign.Center,

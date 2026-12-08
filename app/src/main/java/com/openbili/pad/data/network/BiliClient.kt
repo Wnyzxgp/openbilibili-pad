@@ -167,7 +167,10 @@ class BiliClient(private val cookieStore: CookieStore) {
     /** 设备指纹 Cookie，直播弹幕握手需要 */
     fun buvid(): String = cookieStore.value("buvid3").orEmpty()
 
-    /** TV 扫码登录换来的 App 端 access_key */
+    /**
+     * TV 扫码登录换来的 App 端 access_key。
+     * 新增 access_key 用途时同步更新 [AppAuthScope]（data/network/AppAuth.kt）。
+     */
     fun accessKey(): String = cookieStore.value("access_key").orEmpty()
 
     /** 当前登录用户 UID（弹幕认证需要与 Cookie 匹配） */

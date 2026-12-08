@@ -57,6 +57,7 @@ fun SpaceScreen(
     onOpenSeason: (Long, String) -> Unit = { _, _ -> },
     onOpenFolder: (Long, String) -> Unit = { _, _ -> },
     onOpenSeries: (Long, String) -> Unit = { _, _ -> },
+    onOpenRelation: (String) -> Unit = {},
     viewModel: SpaceViewModel = viewModel(key = "space-$mid", factory = SpaceViewModel.factory(mid)),
 ) {
     val palette = LocalBiliPalette.current
@@ -156,6 +157,7 @@ fun SpaceScreen(
                         isFollowing = state.following,
                         busy = state.relationBusy,
                         onToggleFollow = viewModel::toggleFollow,
+                        onOpenRelation = onOpenRelation,
                     )
                 }
                 when (state.tab) {
@@ -252,9 +254,9 @@ private fun SpaceTabRow(current: Int, onSelect: (Int) -> Unit) {
     }
 }
 
-/** 投稿排序 */
+/** 投稿排序（个人中心投稿 Tab 也复用） */
 @Composable
-private fun SortRow(current: String, onSelect: (String) -> Unit) {
+internal fun SortRow(current: String, onSelect: (String) -> Unit) {
     val palette = LocalBiliPalette.current
     val options = listOf("pubdate" to "最新发布", "click" to "最多播放", "stow" to "最多收藏")
     Row(
@@ -329,6 +331,7 @@ private fun SpaceHeader(
     isFollowing: Boolean,
     busy: Boolean,
     onToggleFollow: () -> Unit,
+    onOpenRelation: (String) -> Unit = {},
 ) {
     val palette = LocalBiliPalette.current
     Row(modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
@@ -351,9 +354,9 @@ private fun SpaceHeader(
             )
             Spacer(Modifier.height(6.dp))
             Row {
-                StatText("粉丝", formatCount(follower))
+                StatText("粉丝", formatCount(follower), onClick = { onOpenRelation("fans") })
                 Spacer(Modifier.width(18.dp))
-                StatText("关注", formatCount(following))
+                StatText("关注", formatCount(following), onClick = { onOpenRelation("followings") })
                 Spacer(Modifier.width(18.dp))
                 StatText("投稿", "$archiveCount")
             }
@@ -385,9 +388,19 @@ private fun SpaceHeader(
 }
 
 @Composable
-private fun StatText(label: String, value: String) {
+private fun StatText(label: String, value: String, onClick: (() -> Unit)? = null) {
     val palette = LocalBiliPalette.current
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = if (onClick == null) {
+            Modifier
+        } else {
+            Modifier
+                .clip(RoundedCornerShape(4.dp))
+                .clickable { onClick() }
+                .padding(horizontal = 2.dp, vertical = 2.dp)
+        },
+    ) {
         Text(text = value, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
         Spacer(Modifier.width(4.dp))
         Text(text = label, fontSize = 11.sp, color = palette.textSecondary)
