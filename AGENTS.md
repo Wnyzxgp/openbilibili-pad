@@ -72,6 +72,26 @@
   确认官方是否有对应的开放接口、申请方式与调用限制；有就优先按官方文档接入（含 AppKey、
   access_key 等正规授权流程），并在日志里记录对应的文档条目。
 
+## 提交前禁止项（强制，2026-12-09 起）
+
+提交（`git add` / `git commit` / 发布 Release）之前逐项确认，以下内容**绝不入库**：
+
+| 禁止提交 | 原因 |
+|---|---|
+| `docs/B站AI字幕*`（`.md` / `.docx` / `-邮件.txt`） | 含真实手机号、姓名、UID，只留在本地 |
+| `tools/.secrets/*`（`cookies.txt`、`release.jks`、`release.properties`） | 登录 Cookie、签名密钥与密码 |
+| `tmp/`、`dist/`、`docs/shots/`、`tools/_tmp/` | 临时产物、安装包、验收截图、反编译产物 |
+| 任何含 `SESSDATA` / `bili_jct` / `access_key` / `ghp_` / `github_pat_` 值的文件 | 登录态与凭据 |
+| 本机路径（`H:\Github recovery codes\...` 等）写进源码或文档 | 泄露本机目录结构 |
+
+自检：
+
+1. `python tmp/scan_privacy.py` —— 扫全部 tracked 文件（含 docx/xlsx 解压内容）里的手机号与 UID，**必须 0 命中**（脚本用 `git ls-files -z` 读中文路径，`git ls-files` 默认会转义）。
+2. `git status --porcelain` 确认没有意外文件。
+3. 新增文件先看 `.gitignore` 是否已覆盖；被忽略的文件用 `git add -f` 前必须想清楚。
+
+> 血的教训：2026-12-09 发现 `docs/B站AI字幕串台反馈.md/.docx` 含手机号并已随 v0.2.0 发布，最终只能 `git filter-branch` 重写全部历史 + `push --force` + 重打 4 个 tag。
+
 ## 设备交互与工具
 
 **优先用下面的脚本**（输出只有几行，不用整棵 UI 树）：
