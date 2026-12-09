@@ -39,3 +39,6 @@ hs_err_pid*.log
 *.jks
 *.keystore
 *.apk
+
+# 含真实联系方式的对外反馈材料（只留在本地）
+/docs/B站AI字幕串台反馈.md
