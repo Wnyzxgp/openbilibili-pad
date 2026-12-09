@@ -10,6 +10,9 @@ import com.openbili.pad.data.model.SpaceSeason
 import com.openbili.pad.data.model.SpaceUser
 import com.openbili.pad.data.model.SpaceVideo
 import com.openbili.pad.data.repo.BiliRepository
+import com.openbili.pad.data.repo.mergeDynamicPage
+import com.openbili.pad.util.RequestGate
+import com.openbili.pad.util.runCatchingCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,6 +28,8 @@ data class SpaceState(
     val end: Boolean = false,
     /** 是否已关注该 UP */
     val following: Boolean = false,
+    /** 打开的是不是自己的空间（自己空间不显示关注按钮） */
+    val isSelf: Boolean = false,
     val relationBusy: Boolean = false,
     /** 0 = 投稿，1 = 合集 */
     val tab: Int = 0,
@@ -38,7 +43,11 @@ data class SpaceState(
     /** 2 = 动态，3 = 收藏 */
     val dynamics: List<com.openbili.pad.data.model.DynamicItem> = emptyList(),
     val dynamicsLoading: Boolean = true,
-    val dynamicsPage: Int = 0,
+    /** 加载更多是否在途；首屏不算 */
+    val dynamicsLoadingMore: Boolean = false,
+    val dynamicsError: String? = null,
+    /** 服务端分页游标（page 参数无效，必须用 offset） */
+    val dynamicsOffset: String = "",
     val dynamicsEnd: Boolean = false,
     val favFolders: List<com.openbili.pad.data.model.FavFolder> = emptyList(),
     val favLoading: Boolean = true,
@@ -52,6 +61,9 @@ class SpaceViewModel(
     private val _state = MutableStateFlow(SpaceState())
     val state: StateFlow<SpaceState> = _state.asStateFlow()
 
+    /** 动态清单的请求令牌：换排序 / 重试时把旧请求的结果丢掉 */
+    private val dynamicsGate = RequestGate()
+
     init {
         load()
     }
@@ -59,13 +71,14 @@ class SpaceViewModel(
     fun load() {
         viewModelScope.launch {
             _state.value = _state.value.copy(loading = true, error = null)
-            val user = runCatching { repository.spaceUser(mid) }.getOrDefault(SpaceUser(mid = mid))
-            val attribute = runCatching { repository.relationAttribute(mid) }.getOrDefault(0)
+            val user = runCatchingCancellable { repository.spaceUser(mid) }.getOrDefault(SpaceUser(mid = mid))
+            val attribute = runCatchingCancellable { repository.relationAttribute(mid) }.getOrDefault(0)
             val order = _state.value.order
-            val videos = runCatching { repository.spaceVideos(mid, 1, order = order) }
+            val videos = runCatchingCancellable { repository.spaceVideos(mid, 1, order = order) }
             _state.value = _state.value.copy(
                 loading = false,
                 user = user,
+                isSelf = isSelfSpace(mid, runCatchingCancellable { repository.myMid() }.getOrDefault(0L)),
                 videos = videos.getOrDefault(emptyList()),
                 page = 1,
                 end = videos.getOrDefault(emptyList()).isEmpty(),
@@ -74,33 +87,56 @@ class SpaceViewModel(
             )
         }
         loadSeasons()
-        loadDynamics(1)
+        loadDynamics(offset = "")
         loadFavFolders()
     }
 
-    private fun loadDynamics(page: Int) {
+    private fun loadDynamics(offset: String) {
+        val first = offset.isBlank()
+        val token = dynamicsGate.next()
+        _state.value = _state.value.copy(
+            dynamicsLoading = first,
+            dynamicsLoadingMore = !first,
+            dynamicsError = null,
+        )
         viewModelScope.launch {
-            if (page == 1) _state.value = _state.value.copy(dynamicsLoading = true)
-            val (list, hasMore) = runCatching { repository.spaceDynamics(mid, page) }
-                .getOrDefault(emptyList<com.openbili.pad.data.model.DynamicItem>() to false)
-            _state.value = _state.value.copy(
-                dynamicsLoading = false,
-                dynamics = if (page == 1) list else _state.value.dynamics + list,
-                dynamicsPage = page,
-                dynamicsEnd = !hasMore || list.isEmpty(),
-            )
+            val result = runCatchingCancellable { repository.spaceDynamicPage(mid, offset) }
+            if (!dynamicsGate.isCurrent(token)) return@launch
+            result.onSuccess { page ->
+                _state.value = _state.value.copy(
+                    dynamicsLoading = false,
+                    dynamicsLoadingMore = false,
+                    dynamics = if (first) page.items.distinctBy { it.id } else mergeDynamicPage(_state.value.dynamics, page),
+                    dynamicsOffset = page.offset,
+                    dynamicsEnd = !page.hasMore,
+                )
+            }.onFailure { e ->
+                // 不再把失败当作到底：保留 offset，让「重试」接着请求同一页
+                _state.value = _state.value.copy(
+                    dynamicsLoading = false,
+                    dynamicsLoadingMore = false,
+                    dynamicsError = com.openbili.pad.data.network.Errors.friendly(e, "动态加载失败"),
+                )
+            }
         }
     }
 
+    /** 底部或整块错误上的「重试」：一条都没有时重新加载第一页，否则接着请求下一页 */
+    fun retryDynamics() {
+        val c = _state.value
+        _state.value = c.copy(dynamicsError = null)
+        loadDynamics(if (c.dynamics.isEmpty()) "" else c.dynamicsOffset)
+    }
+
     fun loadMoreDynamics() {
-        val current = _state.value
-        if (current.dynamicsLoading || current.dynamicsEnd) return
-        loadDynamics(current.dynamicsPage + 1)
+        val c = _state.value
+        if (!canLoadMoreSpaceDynamics(c)) return
+        loadDynamics(c.dynamicsOffset)
     }
 
     private fun loadFavFolders() {
         viewModelScope.launch {
-            val folders = runCatching { repository.spaceFavFolders(mid) }.getOrDefault(emptyList())
+            val folders = runCatchingCancellable { repository.spaceFavFolders(mid) }.getOrDefault(emptyList())
             _state.value = _state.value.copy(favFolders = folders, favLoading = false)
         }
     }
@@ -108,8 +144,8 @@ class SpaceViewModel(
     private fun loadSeasons() {
         viewModelScope.launch {
             _state.value = _state.value.copy(seasonsLoading = true)
-            val seasons = runCatching { repository.spaceSeasons(mid) }.getOrDefault(emptyList())
-            val series = runCatching { repository.spaceSeries(mid) }.getOrDefault(emptyList())
+            val seasons = runCatchingCancellable { repository.spaceSeasons(mid) }.getOrDefault(emptyList())
+            val series = runCatchingCancellable { repository.spaceSeries(mid) }.getOrDefault(emptyList())
             _state.value = _state.value.copy(
                 seasons = seasons,
                 series = series,
@@ -141,7 +177,7 @@ class SpaceViewModel(
         val target = !current.following
         _state.value = current.copy(following = target, relationBusy = true)
         viewModelScope.launch {
-            runCatching { repository.modifyRelation(mid, target) }
+            runCatchingCancellable { repository.modifyRelation(mid, target) }
                 .onSuccess { _state.value = _state.value.copy(relationBusy = false) }
                 .onFailure {
                     _state.value = _state.value.copy(
@@ -158,12 +194,12 @@ class SpaceViewModel(
         viewModelScope.launch {
             _state.value = current.copy(loadingMore = true)
             val page = current.page + 1
-            val list = runCatching {
+            val list = runCatchingCancellable {
                 repository.spaceVideos(mid, page, order = current.order)
             }.getOrDefault(emptyList())
             _state.value = _state.value.copy(
                 loadingMore = false,
-                videos = _state.value.videos + list,
+                videos = (_state.value.videos + list).distinctBy { it.bvid },
                 page = page,
                 end = list.isEmpty(),
             )
@@ -176,3 +212,8 @@ class SpaceViewModel(
         }
     }
 }
+
+/** 动态清单是否该继续加载；抽成纯函数方便单测（R14-08） */
+internal fun canLoadMoreSpaceDynamics(s: SpaceState): Boolean =
+    !s.dynamicsLoading && !s.dynamicsLoadingMore && !s.dynamicsEnd &&
+        s.dynamicsError == null && s.dynamicsOffset.isNotBlank()

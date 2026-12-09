@@ -17,6 +17,7 @@ import com.openbili.pad.data.model.toDetail
 import com.openbili.pad.data.model.BiliResponse
 import com.openbili.pad.data.model.FeedMessage
 import com.openbili.pad.data.model.DynamicItem
+import com.openbili.pad.data.model.DynamicPage
 import com.openbili.pad.data.model.SpaceSeason
 import com.openbili.pad.data.model.SpaceSeries
 import com.openbili.pad.data.model.SpaceUser
@@ -1408,21 +1409,41 @@ class BiliRepository(
         }
     }
 
-    /** UP 空间的动态列表 */
-    suspend fun spaceDynamics(mid: Long, page: Int = 1): Pair<List<DynamicItem>, Boolean> {
-        if (mid <= 0) return emptyList<DynamicItem>() to false
-        val url = "https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/space" +
-            "?host_mid=$mid&page=$page"
-        val json = runCatching {
-            client.get(url, referer = "https://space.bilibili.com/$mid/dynamic")
-        }.getOrNull() ?: return emptyList<DynamicItem>() to false
+    /** UP 空间动态（offset 翻页；失败抛异常，调用方展示错误） */
+    suspend fun spaceDynamicPage(mid: Long, offset: String = ""): DynamicPage {
+        if (mid <= 0) return DynamicPage()
+        val query = buildString {
+            append("host_mid=").append(mid)
+            append("&timezone_offset=-480")
+            if (offset.isNotBlank()) {
+                append("&offset=").append(java.net.URLEncoder.encode(offset, "UTF-8"))
+            }
+        }
+        val json = client.get(
+            "https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/space?$query",
+            referer = "https://space.bilibili.com/$mid/dynamic",
+        )
+        return parseDynamicPage(json)
+    }
+
+    /**
+     * feed/all 与 feed/space 的响应结构相同（data.items / data.offset / data.has_more），共用这一段解析。
+     * offset 为空时视为没有下一页，避免拿空游标再请求一次第一页。
+     */
+    private fun parseDynamicPage(json: String): DynamicPage {
         val root = runCatching { JsonParser.parseString(json).asJsonObject }.getOrNull()
-            ?: return emptyList<DynamicItem>() to false
-        if (root.get("code")?.asInt != 0) return emptyList<DynamicItem>() to false
-        val data = root.getAsJsonObject("data") ?: return emptyList<DynamicItem>() to false
-        val items = data.getAsJsonArray("items") ?: return emptyList<DynamicItem>() to false
-        val hasMore = data.get("has_more")?.asBoolean ?: false
-        return parseDynamicItems(items) to hasMore
+            ?: throw IOException("动态数据解析失败")
+        val code = root.get("code")?.asInt ?: -1
+        guardRisk(client, code)
+        if (code != 0) {
+            throw IOException(root.get("message")?.asString?.ifBlank { null } ?: "动态加载失败 $code")
+        }
+        val data = root.objOrNull("data") ?: return DynamicPage()
+        val items = data.arrOrNull("items")?.let { DynamicParsers.items(it) }.orEmpty()
+        val next = data.strOrEmpty("offset")
+        val hasMore = (data.get("has_more")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false) &&
+            next.isNotBlank()
+        return DynamicPage(items = items, offset = next, hasMore = hasMore)
     }
 
     /** UP 的公开收藏夹（网页版 space 的「收藏」标签） */
@@ -1705,25 +1726,23 @@ class BiliRepository(
     }
     // ---------------------------------------------------------------- 动态
 
-    /** 关注的人的动态流；返回 (列表, 是否还有下一页) */
-    suspend fun feedDynamics(page: Int = 1): Pair<List<DynamicItem>, Boolean> {
-        val url = "https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/all" +
-            "?type=all&page=$page&timezone_offset=-480"
-        val json = runCatching {
-            client.get(url, referer = "https://t.bilibili.com/")
-        }.getOrNull() ?: return emptyList<DynamicItem>() to false
-        val root = runCatching { JsonParser.parseString(json).asJsonObject }.getOrNull()
-            ?: return emptyList<DynamicItem>() to false
-        guardRisk(client, root.get("code")?.asInt ?: -1)
-        if (root.get("code")?.asInt != 0) {
-            throw IOException(root.get("message")?.asString ?: "动态加载失败")
+    /**
+     * 关注的人的动态流，按 offset 翻页。
+     * 2026-12-09 实测：page 参数被忽略，page=2 与 page=1 返回的 20 条完全相同；只能用上一页的 data.offset。
+     * 失败直接抛异常，由 ViewModel 显示错误（旧实现在网络失败时吞掉异常、返回空列表）。
+     */
+    suspend fun feedDynamicPage(offset: String = ""): DynamicPage {
+        val query = buildString {
+            append("type=all&timezone_offset=-480")
+            if (offset.isNotBlank()) {
+                append("&offset=").append(java.net.URLEncoder.encode(offset, "UTF-8"))
+            }
         }
-        val data = root.getAsJsonObject("data") ?: return emptyList<DynamicItem>() to false
-        val items = data.getAsJsonArray("items") ?: return emptyList<DynamicItem>() to false
-        val hasMore = data.get("has_more")?.asBoolean ?: false
-
-        val parsed = parseDynamicItems(items)
-        return parsed to hasMore
+        val json = client.get(
+            "https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/all?$query",
+            referer = "https://t.bilibili.com/",
+        )
+        return parseDynamicPage(json)
     }
     // ---------------------------------------------------------------- 稍后再看
 
@@ -2378,19 +2397,22 @@ class BiliRepository(
         if (code != 0) throw IOException(root.get("message")?.asString ?: "评论发送失败 $code")
     }
     /** 动态详情（复用同一套字段解析） */
-    suspend fun dynamicDetail(id: String): DynamicItem? {
-        if (id.isBlank()) return null
-        val url = "https://api.bilibili.com/x/polymer/web-dynamic/v1/detail?id=$id"
-        val json = runCatching {
-            client.get(url, referer = "https://t.bilibili.com/")
-        }.getOrNull() ?: return null
+    /** 动态详情；失败抛异常（调用方显示原因并提供重试）；id 为空时直接报错，不发请求 */
+    suspend fun dynamicDetail(id: String): DynamicItem {
+        if (id.isBlank()) throw IOException("动态不存在")
+        val url = "https://api.bilibili.com/x/polymer/web-dynamic/v1/detail?id=" +
+            java.net.URLEncoder.encode(id, "UTF-8")
+        val json = client.get(url, referer = "https://t.bilibili.com/")
         val root = runCatching { JsonParser.parseString(json).asJsonObject }.getOrNull()
-            ?: return null
-        if (root.get("code")?.asInt != 0) return null
-        val item = root.getAsJsonObject("data")?.getAsJsonObject("item") ?: return null
-        val array = com.google.gson.JsonArray()
-        array.add(item)
-        return parseDynamicItems(array).firstOrNull()
+            ?: throw IOException("动态数据解析失败")
+        val code = root.get("code")?.asInt ?: -1
+        guardRisk(client, code)
+        if (code != 0) {
+            throw IOException(root.get("message")?.asString?.ifBlank { null } ?: "动态加载失败 $code")
+        }
+        val item = root.objOrNull("data")?.objOrNull("item") ?: throw IOException("动态不存在或已删除")
+        val array = com.google.gson.JsonArray().apply { add(item) }
+        return DynamicParsers.items(array).firstOrNull() ?: throw IOException("动态不存在或已删除")
     }
 
     private companion object {
@@ -2436,95 +2458,3 @@ private fun JsonObject.arrOrNull(key: String): com.google.gson.JsonArray? =
 
 private fun JsonObject.strOrEmpty(key: String): String =
     get(key)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
-
-    private fun parseDynamicItems(items: com.google.gson.JsonArray): List<DynamicItem> {
-        return items.mapNotNull { element ->
-            val item = element as? JsonObject ?: return@mapNotNull null
-            val id = item.strOrEmpty("id_str")
-            if (id.isBlank()) return@mapNotNull null
-            val modules = item.objOrNull("modules") ?: return@mapNotNull null
-            val author = modules.objOrNull("module_author")
-            val dynamic = modules.objOrNull("module_dynamic")
-            val stat = modules.objOrNull("module_stat")
-
-            val major = dynamic?.objOrNull("major")
-            val majorType = major?.strOrEmpty("type").orEmpty()
-            val archive = major?.objOrNull("archive")
-            val opus = major?.objOrNull("opus")
-            val draw = major?.objOrNull("draw")
-
-            val text = dynamic?.objOrNull("desc")?.strOrEmpty("text")
-                ?: opus?.strOrEmpty("summary")
-                ?: opus?.objOrNull("title")?.strOrEmpty("text")
-                ?: ""
-
-            val imageUrls = when (majorType) {
-                "MAJOR_TYPE_DRAW" -> draw?.arrOrNull("items")?.mapNotNull {
-                    if (it.isJsonObject) httpsify(it.asJsonObject.strOrEmpty("src")).takeIf { u -> u.isNotBlank() } else null
-                }.orEmpty()
-
-                "MAJOR_TYPE_OPUS" -> opus?.arrOrNull("pics")?.mapNotNull {
-                    if (it.isJsonObject) httpsify(it.asJsonObject.strOrEmpty("url")).takeIf { u -> u.isNotBlank() } else null
-                }.orEmpty()
-
-                else -> emptyList()
-            }
-
-            val orig = item.objOrNull("orig")
-            val origModules = orig?.objOrNull("modules")
-            val origAuthor = origModules?.objOrNull("module_author")?.strOrEmpty("name").orEmpty()
-            val origDynamic = origModules?.objOrNull("module_dynamic")
-            val origText = origDynamic?.objOrNull("desc")?.strOrEmpty("text").orEmpty()
-            val origMajor = origDynamic?.objOrNull("major")
-            val origImageUrls = when (origMajor?.strOrEmpty("type")) {
-                "MAJOR_TYPE_DRAW" -> origMajor.objOrNull("draw")?.arrOrNull("items")?.mapNotNull {
-                    if (it.isJsonObject) httpsify(it.asJsonObject.strOrEmpty("src")).takeIf { u -> u.isNotBlank() } else null
-                }.orEmpty()
-
-                "MAJOR_TYPE_OPUS" -> origMajor.objOrNull("opus")?.arrOrNull("pics")?.mapNotNull {
-                    if (it.isJsonObject) httpsify(it.asJsonObject.strOrEmpty("url")).takeIf { u -> u.isNotBlank() } else null
-                }.orEmpty()
-
-                else -> emptyList()
-            }
-
-            // 注意：接口里 count/status 有时是布尔（如 false），直接 asInt 会抛
-            // NumberFormatException("For input string: \"false\"")，必须先判 isNumber
-            fun statCount(name: String): Int {
-                val value = stat?.objOrNull(name)?.get("count") ?: return 0
-                return if (value.isJsonPrimitive && value.asJsonPrimitive.isNumber) value.asInt else 0
-            }
-
-            fun statStatus(name: String): Boolean {
-                val value = stat?.objOrNull(name)?.get("status") ?: return false
-                return value.isJsonPrimitive && value.asJsonPrimitive.isNumber && value.asInt == 1
-            }
-
-            val basic = item.objOrNull("basic")
-            val commentType = basic?.get("comment_type")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
-            val commentId = basic?.strOrEmpty("comment_id_str").orEmpty().ifBlank { id }
-
-            DynamicItem(
-                id = id,
-                type = item.strOrEmpty("type"),
-                authorName = author?.strOrEmpty("name").orEmpty(),
-                authorFace = httpsify(author?.strOrEmpty("face").orEmpty()),
-                pubTime = author?.strOrEmpty("pub_time").orEmpty(),
-                text = text,
-                videoBvid = archive?.strOrEmpty("bvid").orEmpty(),
-                videoTitle = archive?.strOrEmpty("title").orEmpty(),
-                videoCover = httpsify(archive?.strOrEmpty("cover").orEmpty()),
-                imageCover = imageUrls.firstOrNull().orEmpty(),
-                imageUrls = imageUrls,
-                origAuthorName = origAuthor,
-                origText = origText,
-                origImageUrls = origImageUrls,
-                commentCount = statCount("comment"),
-                likeCount = statCount("like"),
-                liked = statStatus("like"),
-                forwardCount = statCount("forward"),
-                commentType = commentType,
-                commentId = commentId,
-            )
-        }
-    }

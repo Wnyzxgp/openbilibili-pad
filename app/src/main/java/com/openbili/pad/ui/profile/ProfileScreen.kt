@@ -21,12 +21,23 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
+import android.widget.Toast
+import com.openbili.pad.data.model.DynamicItem
+import com.openbili.pad.ui.dynamics.DynamicCard
+import com.openbili.pad.ui.dynamics.RepostDialog
+import com.openbili.pad.ui.dynamics.fillsGridRow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,6 +81,7 @@ fun ProfileScreen(
     onOpenSettings: () -> Unit = {},
     onOpenFolder: (Long, String) -> Unit,
     onOpenRelation: (String) -> Unit = {},
+    dynamicNav: com.openbili.pad.ui.dynamics.DynamicNav,
     onLogin: () -> Unit,
     // 以账号 mid 作为 key：切换账号后换新的 VM，避免沿用上一个账号的历史/收藏/追番
     viewModel: ProfileViewModel = viewModel(
@@ -80,6 +92,10 @@ fun ProfileScreen(
     val palette = LocalBiliPalette.current
     val state by viewModel.state.collectAsStateWithLifecycle()
     var confirmClearHistory by remember { mutableStateOf(false) }
+    // 与 Tab 切换解耦：切走再切回「我的动态」时保留滚动位置（之前每次重建都回到顶部）
+    val dynamicsGridState = androidx.compose.runtime.saveable.rememberSaveable(
+        saver = LazyStaggeredGridState.Saver,
+    ) { LazyStaggeredGridState() }
 
     if (account == null) {
         Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -218,6 +234,15 @@ fun ProfileScreen(
                     ProfileTab.Favorite -> FavFolderList(state.favFolders, onOpenFolder)
                     ProfileTab.Bangumi -> BangumiGrid(state.bangumi)
                     ProfileTab.WatchLater -> WatchLaterGrid(state.watchLater, onOpenVideo, viewModel::removeWatchLater)
+                    ProfileTab.Dynamic -> DynamicsTab(
+                        state = state,
+                        onLoadMore = { viewModel.loadDynamics() },
+                        onRetry = { viewModel.loadDynamics(reset = true) },
+                        onLike = viewModel::toggleDynamicLike,
+                        onRepost = { viewModel.repost.open(it) },
+                        nav = dynamicNav,
+                        gridState = dynamicsGridState,
+                    )
                     ProfileTab.Posts -> PostsTab(
                         state = state,
                         onOpenVideo = onOpenVideo,
@@ -240,6 +265,23 @@ fun ProfileScreen(
                 },
                 onDismiss = { confirmClearHistory = false },
             )
+        }
+
+        val repost by viewModel.repost.state.collectAsStateWithLifecycle()
+        if (repost.target != null) {
+            RepostDialog(
+                sending = repost.sending,
+                onDismiss = viewModel.repost::cancel,
+                onSubmit = viewModel.repost::submit,
+            )
+        }
+        val repostMessage = repost.message
+        if (repostMessage != null) {
+            val context = LocalContext.current
+            LaunchedEffect(repostMessage) {
+                Toast.makeText(context, repostMessage, Toast.LENGTH_SHORT).show()
+                viewModel.repost.consumeMessage()
+            }
         }
     }
 }
@@ -659,6 +701,129 @@ private fun WatchLaterGrid(
     }
 }
 
+/** 动态 Tab：两列卡片 + 触底加载；转发确认面板由 ProfileScreen 统一托管 */
+@Composable
+private fun DynamicsTab(
+    state: ProfileUiState,
+    onLoadMore: () -> Unit,
+    onRetry: () -> Unit,
+    onLike: (DynamicItem) -> Unit,
+    onRepost: (DynamicItem) -> Unit,
+    nav: com.openbili.pad.ui.dynamics.DynamicNav,
+    gridState: LazyStaggeredGridState,
+) {
+    val palette = LocalBiliPalette.current
+    val nearEnd by remember(state.dynamics.size) {
+        derivedStateOf {
+            val last = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            state.dynamics.isNotEmpty() && last >= state.dynamics.size - 3
+        }
+    }
+    LaunchedEffect(nearEnd, state.dynamicsEnd, state.dynamicsLoading, state.dynamicsError) {
+        if (shouldAutoLoadMore(nearEnd, state.dynamicsEnd, state.dynamicsLoading, state.dynamicsError)) {
+            onLoadMore()
+        }
+    }
+
+    when {
+        state.dynamicsLoading && state.dynamics.isEmpty() -> Box(
+            Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
+            CircularProgressIndicator(color = palette.pink)
+        }
+
+        state.dynamicsError != null && state.dynamics.isEmpty() -> ErrorView(
+            message = state.dynamicsError,
+            title = "动态加载失败",
+            onRetry = onRetry,
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        state.dynamics.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("还没有动态", fontSize = 14.sp, color = palette.textSecondary)
+        }
+
+        else -> LazyVerticalStaggeredGrid(
+            columns = StaggeredGridCells.Fixed(2),
+            state = gridState,
+            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalItemSpacing = 12.dp,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            // 双列瀑布流：卡片各自按内容高度排，无图/无视频的纯文字动态铺满整行
+            items(
+                items = state.dynamics,
+                key = { it.id },
+                span = { item ->
+                    if (item.fillsGridRow()) {
+                        StaggeredGridItemSpan.FullLine
+                    } else {
+                        StaggeredGridItemSpan.SingleLane
+                    }
+                },
+            ) { item ->
+                val override = state.dynamicLikes[item.id]
+                DynamicCard(
+                    item = item,
+                    liked = override?.first ?: item.liked,
+                    likeCount = override?.second ?: item.likeCount,
+                    onLike = { onLike(item) },
+                    onRepost = { onRepost(item) },
+                    onOpenVideo = nav.openVideo,
+                    onOpenTarget = nav::open,
+                    onOpenAuthor = nav.openSpace,
+                    onOpenDetail = { nav.openDynamic(item.id) },
+                )
+            }
+            item(span = StaggeredGridItemSpan.FullLine, key = "dynamics-footer") {
+                when (listFooter(state.dynamicsError, state.dynamicsEnd)) {
+                    ListFooter.Error -> Row(
+                        Modifier.fillMaxWidth().padding(12.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = state.dynamicsError.orEmpty(),
+                            fontSize = 12.sp,
+                            color = palette.textSecondary,
+                            maxLines = 2,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "重试",
+                            fontSize = 12.sp,
+                            color = palette.pink,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { onLoadMore() }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+
+                    ListFooter.Loading -> Box(
+                        Modifier.fillMaxWidth().padding(12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(
+                            color = palette.pink,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+
+                    ListFooter.End -> Box(
+                        Modifier.fillMaxWidth().padding(12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("没有更多动态了", fontSize = 12.sp, color = palette.textSecondary)
+                    }
+                }
+            }
+        }
+    }
+}
+
 /** 投稿 Tab：排序 + 网格 + 触底加载 */
 @Composable
 private fun PostsTab(
@@ -678,7 +843,7 @@ private fun PostsTab(
         }
     }
     LaunchedEffect(nearEnd, state.postsEnd, state.postsLoading, state.postsError) {
-        if (shouldAutoLoadMorePosts(nearEnd, state.postsEnd, state.postsLoading, state.postsError)) {
+        if (shouldAutoLoadMore(nearEnd, state.postsEnd, state.postsLoading, state.postsError)) {
             onLoadMore()
         }
     }

@@ -8,9 +8,9 @@ class PostsLoadMoreTest {
 
     @Test
     fun `auto load only when near end without end loading or error`() {
-        assertTrue(shouldAutoLoadMorePosts(nearEnd = true, end = false, loading = false, error = null))
-        assertFalse(shouldAutoLoadMorePosts(nearEnd = true, end = true, loading = false, error = null))
-        assertFalse(shouldAutoLoadMorePosts(nearEnd = true, end = false, loading = true, error = null))
-        assertFalse(shouldAutoLoadMorePosts(nearEnd = true, end = false, loading = false, error = "失败"))
+        assertTrue(shouldAutoLoadMore(nearEnd = true, end = false, loading = false, error = null))
+        assertFalse(shouldAutoLoadMore(nearEnd = true, end = true, loading = false, error = null))
+        assertFalse(shouldAutoLoadMore(nearEnd = true, end = false, loading = true, error = null))
+        assertFalse(shouldAutoLoadMore(nearEnd = true, end = false, loading = false, error = "失败"))
     }
 }

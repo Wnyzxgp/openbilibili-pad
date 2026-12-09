@@ -20,6 +20,11 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -42,6 +47,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import com.openbili.pad.data.model.SpaceVideo
 import com.openbili.pad.ui.components.BackArrow
+import com.openbili.pad.ui.dynamics.fillsGridRow
 import com.openbili.pad.ui.theme.LocalBiliPalette
 import com.openbili.pad.util.formatCount
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -53,7 +59,7 @@ fun SpaceScreen(
     onBack: () -> Unit,
     onOpenVideo: (String) -> Unit,
     modifier: Modifier = Modifier,
-    onOpenDynamic: (String) -> Unit = {},
+    dynamicNav: com.openbili.pad.ui.dynamics.DynamicNav = com.openbili.pad.ui.dynamics.DynamicNav.Noop,
     onOpenSeason: (Long, String) -> Unit = { _, _ -> },
     onOpenFolder: (Long, String) -> Unit = { _, _ -> },
     onOpenSeries: (Long, String) -> Unit = { _, _ -> },
@@ -63,6 +69,8 @@ fun SpaceScreen(
     val palette = LocalBiliPalette.current
     val state by viewModel.state.collectAsStateWithLifecycle()
     val gridState = rememberLazyGridState()
+    // 「动态」标签用双列瀑布流（与个人主页「我的动态」同一套规则），独立滚动状态
+    val dynamicsGridState = rememberLazyStaggeredGridState()
 
     LaunchedEffect(gridState) {
         snapshotFlow {
@@ -71,11 +79,22 @@ fun SpaceScreen(
         }
             .distinctUntilChanged()
             .collect { (last, total) ->
-                if (total > 0 && last >= total - 4) {
-                    when (state.tab) {
-                        2 -> viewModel.loadMoreDynamics()
-                        0 -> viewModel.loadMore()
-                    }
+                if (total > 0 && last >= total - 4 && state.tab == 0) {
+                    viewModel.loadMore()
+                }
+            }
+    }
+
+    // 瀑布流里 index 0 是整行头部，动态从 index 1 开始；触底前 2 条开始拉下一页
+    LaunchedEffect(dynamicsGridState, state.tab, state.dynamics.size) {
+        if (state.tab != 2) return@LaunchedEffect
+        snapshotFlow {
+            dynamicsGridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+        }
+            .distinctUntilChanged()
+            .collect { last ->
+                if (state.dynamics.isNotEmpty() && last >= state.dynamics.size - 2) {
+                    viewModel.loadMoreDynamics()
                 }
             }
     }
@@ -114,6 +133,54 @@ fun SpaceScreen(
         }
 
         when {
+            // 动态标签：双列瀑布流，与个人主页「我的动态」同一套规则
+            state.tab == 2 -> LazyVerticalStaggeredGrid(
+                columns = StaggeredGridCells.Fixed(2),
+                state = dynamicsGridState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 32.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalItemSpacing = 12.dp,
+            ) {
+                item(span = StaggeredGridItemSpan.FullLine, key = "space-header") {
+                    SpaceHeader(
+                        name = state.user.name.ifBlank { name },
+                        face = state.user.face,
+                        sign = state.user.sign,
+                        follower = state.user.follower,
+                        following = state.user.following,
+                        archiveCount = state.user.archiveCount,
+                        isFollowing = state.following,
+                        isSelf = state.isSelf,
+                        busy = state.relationBusy,
+                        onToggleFollow = viewModel::toggleFollow,
+                        onOpenRelation = onOpenRelation,
+                    )
+                }
+                items(
+                    items = state.dynamics,
+                    key = { "d-${it.id}" },
+                    span = { item ->
+                        if (item.fillsGridRow()) {
+                            StaggeredGridItemSpan.FullLine
+                        } else {
+                            StaggeredGridItemSpan.SingleLane
+                        }
+                    },
+                ) { item ->
+                    com.openbili.pad.ui.dynamics.DynamicCard(
+                        item = item,
+                        onOpenVideo = dynamicNav.openVideo,
+                        onOpenTarget = dynamicNav::open,
+                        onOpenAuthor = dynamicNav.openSpace,
+                        onOpenDetail = { dynamicNav.openDynamic(item.id) },
+                    )
+                }
+                item(span = StaggeredGridItemSpan.FullLine, key = "d-footer") {
+                    SpaceDynamicsFooter(state = state, onRetry = viewModel::retryDynamics)
+                }
+            }
+
             state.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = palette.pink)
             }
@@ -155,6 +222,7 @@ fun SpaceScreen(
                         following = state.user.following,
                         archiveCount = state.user.archiveCount,
                         isFollowing = state.following,
+                        isSelf = state.isSelf,
                         busy = state.relationBusy,
                         onToggleFollow = viewModel::toggleFollow,
                         onOpenRelation = onOpenRelation,
@@ -176,18 +244,6 @@ fun SpaceScreen(
                                 onClick = { onOpenSeason(season.seasonId, season.name) },
                             )
                         }
-                    }
-
-                    2 -> items(
-                        state.dynamics,
-                        key = { "d-${it.id}" },
-                        span = { GridItemSpan(maxLineSpan) },
-                    ) { item ->
-                        com.openbili.pad.ui.dynamics.DynamicCard(
-                            item = item,
-                            onOpenVideo = { onOpenVideo(it) },
-                            onOpenDetail = { onOpenDynamic(item.id) },
-                        )
                     }
 
                     3 -> if (state.favFolders.isEmpty() && !state.favLoading) {
@@ -329,6 +385,7 @@ private fun SpaceHeader(
     following: Long,
     archiveCount: Int,
     isFollowing: Boolean,
+    isSelf: Boolean = false,
     busy: Boolean,
     onToggleFollow: () -> Unit,
     onOpenRelation: (String) -> Unit = {},
@@ -373,17 +430,19 @@ private fun SpaceHeader(
             }
         }
         Spacer(Modifier.width(16.dp))
-        Text(
-            text = if (isFollowing) "已关注" else "关注",
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            color = if (isFollowing) palette.textSecondary else Color.White,
-            modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .background(if (isFollowing) palette.surfaceAlt else palette.pink)
-                .clickable(enabled = !busy) { onToggleFollow() }
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-        )
+        if (!isSelf) {
+            Text(
+                text = if (isFollowing) "已关注" else "关注",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (isFollowing) palette.textSecondary else Color.White,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (isFollowing) palette.surfaceAlt else palette.pink)
+                    .clickable(enabled = !busy) { onToggleFollow() }
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+            )
+        }
     }
 }
 
@@ -551,5 +610,51 @@ private fun SpaceSeriesCard(title: String, count: Int, onClick: () -> Unit) {
             fontSize = 11.sp,
             color = palette.textSecondary,
         )
+    }
+}
+
+/** UP 主页「动态」标签的底部：错误 + 重试 / 加载中 / 暂无动态 / 到底 */
+@Composable
+private fun SpaceDynamicsFooter(state: SpaceState, onRetry: () -> Unit) {
+    val palette = LocalBiliPalette.current
+    Box(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        when {
+            state.dynamicsError != null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = state.dynamicsError,
+                    fontSize = 12.sp,
+                    color = palette.textSecondary,
+                    maxLines = 2,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "重试",
+                    fontSize = 12.sp,
+                    color = palette.pink,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onRetry() }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+            }
+
+            state.dynamicsLoading || state.dynamicsLoadingMore -> CircularProgressIndicator(
+                color = palette.pink,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(18.dp),
+            )
+
+            state.dynamics.isEmpty() -> Text("暂无动态", fontSize = 13.sp, color = palette.textSecondary)
+
+            state.dynamicsEnd -> Text(
+                "没有更多动态了",
+                fontSize = 12.sp,
+                color = palette.textSecondary,
+                modifier = Modifier.padding(vertical = 4.dp),
+            )
+        }
     }
 }

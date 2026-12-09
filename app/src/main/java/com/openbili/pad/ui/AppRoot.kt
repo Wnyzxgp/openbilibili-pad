@@ -95,6 +95,8 @@ object Routes {
 
     fun space(mid: Long, name: String): String = "space/$mid/${android.net.Uri.encode(name)}"
 
+    fun dynamic(id: String): String = "dynamic/${android.net.Uri.encode(id)}"
+
     fun relation(mid: Long, type: String, isSelf: Boolean, name: String): String =
         "relation/$mid/$type?isSelf=$isSelf&name=${android.net.Uri.encode(name)}"
 
@@ -131,6 +133,17 @@ fun AppRoot(navController: NavHostController = rememberNavController()) {
         currentRoute?.startsWith("dynamic/") == true ||
         currentRoute == Routes.MESSAGES ||
         currentRoute == Routes.REGIONS
+
+    // 动态卡片里「视频 / UP 主页 / 番剧 / 直播间 / 动态详情」的原卡片统一从这里跳转
+    val dynamicNav = androidx.compose.runtime.remember(navController) {
+        com.openbili.pad.ui.dynamics.DynamicNav(
+            openDynamic = { id -> navController.navigate(Routes.dynamic(id)) },
+            openSpace = { mid, name -> navController.navigate(Routes.space(mid, name)) },
+            openVideo = { bvid -> navController.navigate(Routes.video(bvid)) },
+            openBangumi = { seasonId, title -> navController.navigate(Routes.bangumiSeason(seasonId, title)) },
+            openLiveRoom = { roomId, title -> navController.navigate(Routes.liveRoom(roomId, title)) },
+        )
+    }
 
     LaunchedEffect(Unit) {
         runCatching { AppContainer.client.ensureBuvid() }
@@ -227,8 +240,7 @@ fun AppRoot(navController: NavHostController = rememberNavController()) {
 
                     "动态" -> com.openbili.pad.ui.dynamics.DynamicScreen(
                         onBack = { selectedNav = "首页" },
-                        onOpenVideo = openVideo,
-                        onOpenDetail = { id -> navController.navigate("dynamic/$id") },
+                        nav = dynamicNav,
                         inline = true,
                     )
 
@@ -327,15 +339,13 @@ fun AppRoot(navController: NavHostController = rememberNavController()) {
                 com.openbili.pad.ui.dynamics.DynamicDetailScreen(
                     id = entry.arguments?.getString("id").orEmpty(),
                     onBack = { navController.popBackStack() },
-                    onOpenVideo = { next -> navController.navigate(Routes.video(next)) },
-                    onOpenSpace = { mid, name -> navController.navigate(Routes.space(mid, name)) },
+                    nav = dynamicNav,
                 )
             }
             composable(Routes.DYNAMIC) {
                 com.openbili.pad.ui.dynamics.DynamicScreen(
                     onBack = { navController.popBackStack() },
-                    onOpenVideo = { next -> navController.navigate(Routes.video(next)) },
-                    onOpenDetail = { id -> navController.navigate("dynamic/$id") },
+                    nav = dynamicNav,
                 )
             }
             composable(Routes.REGIONS) {
@@ -445,6 +455,7 @@ fun AppRoot(navController: NavHostController = rememberNavController()) {
                     account = account,
                     onOpenVideo = { bvid -> navController.navigate(Routes.video(bvid)) },
                     onOpenFolder = { id, title -> navController.navigate(Routes.fav(id, title)) },
+                    dynamicNav = dynamicNav,
                     onLogin = { showLogin = true },
                     onOpenRelation = { type ->
                         navController.navigate(
@@ -532,7 +543,7 @@ fun AppRoot(navController: NavHostController = rememberNavController()) {
                     onOpenSeries = { seriesId, seriesName ->
                         navController.navigate(Routes.spaceSeries(mid, seriesId, seriesName))
                     },
-                    onOpenDynamic = { id -> navController.navigate("dynamic/$id") },
+                    dynamicNav = dynamicNav,
                     onOpenRelation = { type ->
                         navController.navigate(
                             Routes.relation(

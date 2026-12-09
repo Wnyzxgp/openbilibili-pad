@@ -8,6 +8,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.openbili.pad.AppContainer
 import com.openbili.pad.data.model.SpaceVideo
 import com.openbili.pad.data.repo.BiliRepository
+import com.openbili.pad.util.runCatchingCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,7 +47,7 @@ class SpaceSeriesViewModel(
                 loading = page == 1,
                 loadingMore = page > 1,
             )
-            val list = runCatching { repository.spaceSeriesArchives(mid, seriesId, page) }
+            val list = runCatchingCancellable { repository.spaceSeriesArchives(mid, seriesId, page) }
                 .getOrDefault(emptyList())
             _state.value = _state.value.copy(
                 loading = false,

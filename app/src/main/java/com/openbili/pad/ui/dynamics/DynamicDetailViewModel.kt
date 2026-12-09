@@ -16,6 +16,7 @@ import kotlinx.coroutines.launch
 
 data class DynamicDetailState(
     val loading: Boolean = true,
+    val error: String? = null,
     val item: DynamicItem? = null,
     val comments: List<com.openbili.pad.data.model.Comment> = emptyList(),
     val commentsLoading: Boolean = false,
@@ -51,11 +52,16 @@ class DynamicDetailViewModel(
 
     fun load() {
         viewModelScope.launch {
-            _state.value = _state.value.copy(loading = true)
-            val item = runCatchingCancellable { repository.dynamicDetail(id) }.getOrNull()
+            _state.value = _state.value.copy(loading = true, error = null)
+            val result = runCatchingCancellable { repository.dynamicDetail(id) }
+            val item = result.getOrNull()
             _state.value = _state.value.copy(
                 loading = false,
-                item = item,
+                // 重试失败时不清掉已经显示的内容
+                item = item ?: _state.value.item,
+                error = result.exceptionOrNull()?.let {
+                    com.openbili.pad.data.network.Errors.friendly(it, "动态加载失败")
+                },
                 myMid = runCatchingCancellable { repository.myMid() }.getOrDefault(0L),
             )
             if (item != null) loadComments()

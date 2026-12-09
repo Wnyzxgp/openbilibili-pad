@@ -2,6 +2,7 @@ package com.openbili.pad.ui.dynamics
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,9 +51,8 @@ import com.openbili.pad.util.formatCount
 fun DynamicDetailScreen(
     id: String,
     onBack: () -> Unit,
-    onOpenVideo: (String) -> Unit,
+    nav: DynamicNav,
     modifier: Modifier = Modifier,
-    onOpenSpace: (Long, String) -> Unit = { _, _ -> },
     viewModel: DynamicDetailViewModel = viewModel(
         key = "dynamic-$id",
         factory = DynamicDetailViewModel.factory(id),
@@ -76,14 +76,19 @@ fun DynamicDetailScreen(
             )
         }
 
+        // 不叫 item：LazyColumn 的 DSL 里有同名函数 item(key = …) { }，同名会造成遮蔽
+        val detail = state.item
         when {
-            state.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            state.loading && detail == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = palette.pink)
             }
 
-            state.item == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("动态加载失败", fontSize = 13.sp, color = palette.textSecondary)
-            }
+            detail == null -> com.openbili.pad.ui.components.ErrorView(
+                message = state.error,
+                title = "动态加载失败",
+                onRetry = viewModel::load,
+                modifier = Modifier.fillMaxSize(),
+            )
 
             else -> LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -91,7 +96,10 @@ fun DynamicDetailScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 item(key = "body") {
-                    DynamicBody(item = state.item!!, onOpenVideo = onOpenVideo)
+                    DynamicBody(
+                        item = detail,
+                        nav = nav,
+                    )
                 }
 
                 item(key = "comments-title") {
@@ -124,7 +132,7 @@ fun DynamicDetailScreen(
                             onDelete = { viewModel.deleteComment(comment.id) },
                             onLike = { like, done -> viewModel.likeComment(comment.id, like, done) },
                             onReply = { viewModel.setReplyTarget(comment) },
-                            onOpenSpace = onOpenSpace,
+                            onOpenSpace = nav.openSpace,
                         )
                         if (comment.replyCount > 0) {
                             Text(
@@ -197,10 +205,22 @@ fun DynamicDetailScreen(
 }
 
 @Composable
-private fun DynamicBody(item: DynamicItem, onOpenVideo: (String) -> Unit) {
+private fun DynamicBody(
+    item: DynamicItem,
+    nav: DynamicNav,
+) {
     val palette = LocalBiliPalette.current
     Column(modifier = Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                enabled = item.authorMid > 0L,
+            ) {
+                nav.openSpace(item.authorMid, item.authorName)
+            },
+        ) {
             com.openbili.pad.ui.components.BiliAsyncImage(
                 model = item.authorFace,
                 contentDescription = item.authorName,
@@ -234,7 +254,7 @@ private fun DynamicBody(item: DynamicItem, onOpenVideo: (String) -> Unit) {
 
         if (item.imageUrls.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
-            DynamicImageGrid(urls = item.imageUrls)
+            DynamicImageGrid(urls = item.imageUrls, modifier = Modifier.widthIn(max = 720.dp))
         }
 
         if (item.videoBvid.isNotBlank()) {
@@ -244,7 +264,7 @@ private fun DynamicBody(item: DynamicItem, onOpenVideo: (String) -> Unit) {
                     .widthIn(max = 640.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(palette.surfaceAlt)
-                    .clickable { onOpenVideo(item.videoBvid) }
+                    .clickable { nav.openVideo(item.videoBvid) }
                     .padding(8.dp),
             ) {
                 com.openbili.pad.ui.components.BiliAsyncImage(
@@ -272,34 +292,28 @@ private fun DynamicBody(item: DynamicItem, onOpenVideo: (String) -> Unit) {
             }
         }
 
-        if (item.origText.isNotBlank() || item.origImageUrls.isNotEmpty()) {
+        if (!item.link.isEmpty) {
             Spacer(Modifier.height(12.dp))
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(palette.surfaceAlt.copy(alpha = 0.55f))
-                    .padding(12.dp),
-            ) {
-                Text(
-                    text = "@" + item.origAuthorName.ifBlank { "原作者" },
-                    fontSize = 12.5.sp,
-                    color = palette.pink,
-                )
-                if (item.origText.isNotBlank()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = item.origText,
-                        fontSize = 13.5.sp,
-                        lineHeight = 20.sp,
-                        color = palette.textPrimary,
-                    )
-                }
-                if (item.origImageUrls.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    DynamicImageGrid(urls = item.origImageUrls)
-                }
-            }
+            val target = linkTarget(item.type, item.link)
+            DynamicLinkRow(
+                type = item.type,
+                title = item.link.title,
+                cover = item.link.cover,
+                modifier = Modifier.widthIn(max = 640.dp),
+                onClick = if (target != OrigTarget.None) ({ nav.open(target) }) else null,
+            )
+        }
+
+        val orig = item.orig
+        if (orig != null) {
+            Spacer(Modifier.height(12.dp))
+            ForwardOrigCard(
+                orig = orig,
+                onOpenOrig = nav::openOrig,
+                onOpenAuthor = nav.openSpace,
+                onOpenVideo = nav.openVideo,
+                compact = false,
+            )
         }
 
         Spacer(Modifier.height(14.dp))
@@ -311,38 +325,6 @@ private fun DynamicBody(item: DynamicItem, onOpenVideo: (String) -> Unit) {
     }
 }
 
-/** 1 张铺满，2 张并排，3 张以上三列 */
-@Composable
-private fun DynamicImageGrid(urls: List<String>) {
-    val palette = LocalBiliPalette.current
-    val perRow = when {
-        urls.size == 1 -> 1
-        urls.size == 2 -> 2
-        else -> 3
-    }
-    val rows = urls.chunked(perRow)
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        rows.forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                row.forEach { url ->
-                    com.openbili.pad.ui.components.BiliAsyncImage(
-                        model = url,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .weight(1f)
-                            .aspectRatio(if (perRow == 1) 16f / 10f else 1f)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(palette.surfaceAlt),
-                    )
-                }
-                repeat(perRow - row.size) {
-                    Spacer(Modifier.weight(1f))
-                }
-            }
-        }
-    }
-}
 @Composable
 private fun CommentComposer(
     posting: Boolean,

@@ -2,6 +2,7 @@ package com.openbili.pad.ui.dynamics
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,16 +16,20 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,6 +44,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import com.openbili.pad.data.model.DynamicItem
 import com.openbili.pad.ui.components.BackArrow
+import com.openbili.pad.ui.components.BiliAsyncImage
 import com.openbili.pad.ui.theme.LocalBiliPalette
 import kotlinx.coroutines.flow.distinctUntilChanged
 
@@ -46,9 +52,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 @Composable
 fun DynamicScreen(
     onBack: () -> Unit,
-    onOpenVideo: (String) -> Unit,
+    nav: DynamicNav,
     modifier: Modifier = Modifier,
-    onOpenDetail: (String) -> Unit = {},
     /** true = 作为首页 tab 内嵌（不显示自带的返回标题栏） */
     inline: Boolean = false,
     viewModel: DynamicViewModel = viewModel(factory = DynamicViewModel.Factory),
@@ -56,8 +61,8 @@ fun DynamicScreen(
     val palette = LocalBiliPalette.current
     val state by viewModel.state.collectAsStateWithLifecycle()
     val listState = androidx.compose.runtime.saveable.rememberSaveable(
-        saver = androidx.compose.foundation.lazy.LazyListState.Saver,
-    ) { androidx.compose.foundation.lazy.LazyListState() }
+        saver = androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState.Saver,
+    ) { androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState() }
 
     LaunchedEffect(listState, state.items.size) {
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
@@ -83,7 +88,6 @@ fun DynamicScreen(
                 )
             }
         }
-
 
         // 刷新失败但还有旧数据时用 Toast 提示，不把列表换成错误页
         val refreshContext = androidx.compose.ui.platform.LocalContext.current
@@ -123,19 +127,20 @@ fun DynamicScreen(
             }
 
             else -> {
-                val target = state.repostTarget
-                if (target != null) {
+                val repost by viewModel.repost.state.collectAsStateWithLifecycle()
+                if (repost.target != null) {
                     RepostDialog(
-                        sending = state.repostSending,
-                        onDismiss = viewModel::cancelRepost,
-                        onSubmit = viewModel::submitRepost,
+                        sending = repost.sending,
+                        onDismiss = viewModel.repost::cancel,
+                        onSubmit = viewModel.repost::submit,
                     )
                 }
-                state.repostMessage?.let { message ->
+                val repostMessage = repost.message
+                if (repostMessage != null) {
                     val context = androidx.compose.ui.platform.LocalContext.current
-                    androidx.compose.runtime.LaunchedEffect(message) {
-                        android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
-                        viewModel.clearRepostMessage()
+                    androidx.compose.runtime.LaunchedEffect(repostMessage) {
+                        android.widget.Toast.makeText(context, repostMessage, android.widget.Toast.LENGTH_SHORT).show()
+                        viewModel.repost.consumeMessage()
                     }
                 }
                 androidx.compose.material3.pulltorefresh.PullToRefreshBox(
@@ -143,46 +148,58 @@ fun DynamicScreen(
                     onRefresh = { safeRefreshing.value = true; pulledToRefresh.value = true; viewModel.refresh() },
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                LazyColumn(
+                LazyVerticalStaggeredGrid(
+                columns = StaggeredGridCells.Fixed(2),
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 24.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalItemSpacing = 10.dp,
             ) {
-                items(state.items, key = { it.id }) { item ->
+                items(items = state.items, key = { it.id }) { item ->
                     val override = state.likeOverrides[item.id]
                     DynamicCard(
                         item = item,
                         liked = override?.first ?: item.liked,
                         likeCount = override?.second ?: item.likeCount,
                         onLike = { viewModel.toggleLike(item) },
-                        onRepost = { viewModel.openRepost(item) },
-                        onOpenVideo = onOpenVideo,
-                        onOpenDetail = { onOpenDetail(item.id) },
+                        onRepost = { viewModel.repost.open(item) },
+                        onOpenVideo = nav.openVideo,
+                        onOpenTarget = nav::open,
+                        onOpenAuthor = nav.openSpace,
+                        onOpenDetail = { nav.openDynamic(item.id) },
                     )
                 }
-                item(key = "footer") {
+                item(key = "footer", span = StaggeredGridItemSpan.FullLine) {
                     Box(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        // 刷新失败但还有旧数据时用 Toast 提示，不把列表换成错误页
-        val refreshContext = androidx.compose.ui.platform.LocalContext.current
-        androidx.compose.runtime.LaunchedEffect(state.error, state.items.isEmpty()) {
-            if (state.error != null && !state.items.isEmpty()) {
-                android.widget.Toast.makeText(
-                    refreshContext,
-                    state.error,
-                    android.widget.Toast.LENGTH_SHORT,
-                ).show()
-            }
-        }
-        when {
+                        when {
                             state.loadingMore -> CircularProgressIndicator(
                                 color = palette.pink,
                                 strokeWidth = 2.dp,
                                 modifier = Modifier.size(18.dp),
                             )
+
+                            state.loadMoreError != null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = state.loadMoreError.orEmpty(),
+                                    fontSize = 12.sp,
+                                    color = palette.textSecondary,
+                                    maxLines = 2,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "重试",
+                                    fontSize = 12.sp,
+                                    color = palette.pink,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { viewModel.retryMore() }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                            }
 
                             state.end -> Text(
                                 "— 没有更多动态 —",
@@ -204,9 +221,11 @@ internal fun DynamicCard(
     item: DynamicItem,
     liked: Boolean = false,
     likeCount: Int = 0,
-    onRepost: () -> Unit = {},
+    onRepost: (() -> Unit)? = null,
     onLike: () -> Unit = {},
     onOpenVideo: (String) -> Unit,
+    onOpenTarget: (OrigTarget) -> Unit = {},
+    onOpenAuthor: (Long, String) -> Unit = { _, _ -> },
     onOpenDetail: () -> Unit = {},
 ) {
     val palette = LocalBiliPalette.current
@@ -218,7 +237,16 @@ internal fun DynamicCard(
             .clickable { onOpenDetail() }
             .padding(14.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                enabled = item.authorMid > 0L,
+            ) {
+                onOpenAuthor(item.authorMid, item.authorName)
+            },
+        ) {
             com.openbili.pad.ui.components.BiliAsyncImage(
                 model = item.authorFace,
                 contentDescription = item.authorName,
@@ -281,17 +309,42 @@ internal fun DynamicCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-        } else if (item.imageCover.isNotBlank()) {
+        } else if (item.imageUrls.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
-            com.openbili.pad.ui.components.BiliAsyncImage(
-                model = item.imageCover,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxWidth(0.6f)
-                    .aspectRatio(4f / 3f)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(palette.surfaceAlt),
+            val imgs = item.imageUrls.take(9)
+            if (imgs.size == 1) {
+                BiliAsyncImage(
+                    model = imgs.first(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxWidth(0.62f)
+                        .aspectRatio(4f / 3f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                )
+            } else {
+                DynamicImageGrid(urls = imgs)
+            }
+        } else if (!item.link.isEmpty) {
+            Spacer(Modifier.height(10.dp))
+            val target = linkTarget(item.type, item.link)
+            DynamicLinkRow(
+                type = item.type,
+                title = item.link.title,
+                cover = item.link.cover,
+                onClick = if (target != OrigTarget.None) ({ onOpenTarget(target) }) else null,
+            )
+        }
+
+        val orig = item.orig
+        if (orig != null) {
+            Spacer(Modifier.height(10.dp))
+            ForwardOrigCard(
+                orig = orig,
+                onOpenOrig = { onOpenTarget(origTarget(it)) },
+                onOpenAuthor = onOpenAuthor,
+                onOpenVideo = onOpenVideo,
             )
         }
 
@@ -305,7 +358,7 @@ internal fun DynamicCard(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .clip(RoundedCornerShape(4.dp))
-                    .clickable { onRepost() }
+                    .clickable(enabled = onRepost != null) { onRepost?.invoke() }
                     .padding(horizontal = 4.dp, vertical = 2.dp),
             ) {
                 com.openbili.pad.ui.icons.BiliIcon(
@@ -361,10 +414,8 @@ internal fun DynamicCard(
 }
 
 /**
- * 转发确认面板。
- *
- * 说明：目前只做「纯转发」。B 站网页端给转发附言时要把 `dyn_req.upload_id` / `dyn_req.meta`
- * 抽到 query 里做 WBI + payload 签名，缺这层签名服务端会把附言丢掉（实测），所以先不给输入框。
+ * 转发确认框：只做「纯转发」，不提供附言输入。
+ * 附言需要对 dyn_req 做 WBI + payload 签名，客户端拿不到，服务端会丢掉附言（已实测，见 AGENTS.md「已否决」）。
  */
 @Composable
 internal fun RepostDialog(
@@ -393,11 +444,11 @@ internal fun RepostDialog(
                 fontSize = 13.5.sp,
                 color = palette.textSecondary,
             )
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(12.dp))
             Text(
-                text = "附言转发暂不可用（客户端限制）",
-                fontSize = 11.5.sp,
-                color = palette.textSecondary.copy(alpha = 0.7f),
+                text = "附言转发暂不可用，本次只转发原动态。",
+                fontSize = 12.sp,
+                color = palette.textSecondary,
             )
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

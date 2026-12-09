@@ -8,7 +8,7 @@ class ProfileTabOrderTest {
     @Test
     fun `tab order follows bilibili space order`() {
         assertEquals(
-            listOf("Posts", "Favorite", "Bangumi", "History", "WatchLater"),
+            listOf("Posts", "Dynamic", "Favorite", "Bangumi", "History", "WatchLater"),
             ProfileTab.entries.map { it.name },
         )
     }
@@ -20,7 +20,8 @@ class ProfileTabOrderTest {
 
     @Test
     fun `fromIndex maps index and falls back safely`() {
-        assertEquals(ProfileTab.Favorite, ProfileTab.fromIndex(1))
+        assertEquals(ProfileTab.Dynamic, ProfileTab.fromIndex(1))
+        assertEquals(ProfileTab.Favorite, ProfileTab.fromIndex(2))
         assertEquals(ProfileTab.Posts, ProfileTab.fromIndex(99))
     }
 
