@@ -42,4 +42,5 @@ hs_err_pid*.log
 
 # 含真实联系方式/个人信息的对外反馈材料（只留在本地，禁止提交）
 /docs/B站AI字幕串台反馈.md
+/docs/B站AI字幕串台反馈.docx
 /docs/B站AI字幕问题反馈-邮件.txt
